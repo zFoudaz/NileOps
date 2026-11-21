@@ -21,6 +21,7 @@ from app.schemas.request import (
     RequestResponse,
 )
 from app.schemas.validation_result import ValidationResultResponse
+from app.services.ocr.extractor import is_processing_stale
 from app.services.request_types import get_handler
 
 router = APIRouter()
@@ -322,7 +323,7 @@ def delete_request(
             detail="Request not found",
         )
 
-    if req.status == RequestStatus.PROCESSING:
+    if req.status == RequestStatus.PROCESSING and not is_processing_stale(req):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot delete request while it is processing",

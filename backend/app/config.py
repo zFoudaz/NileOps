@@ -16,6 +16,8 @@ class Settings(BaseSettings):
     PARSER_BASE_URL: str = ""
     OPENAI_API_KEY: str = ""
     OPENAI_BASE_URL: str = ""
+    LLM_TIMEOUT_SECONDS: int = 120
+    PROCESSING_TIMEOUT_SECONDS: int = 300
     UPLOAD_DIR: str = "uploads"
 
     model_config = SettingsConfigDict(

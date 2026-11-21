@@ -220,13 +220,41 @@ def test_delete_processing_request(client, db_session):
     req_id = create_resp.json()["id"]
 
     # Manually transition to PROCESSING
-    req = db_session.query(Request).filter(Request.id == req_id).first()
+    req = db_session.query(Request).filter(Request.id == uuid.UUID(req_id)).first()
     req.status = RequestStatus.PROCESSING
     db_session.commit()
 
     del_resp = client.delete(f"/api/requests/{req_id}", headers=headers)
     assert del_resp.status_code == 400
     assert "Cannot delete request while it is processing" in del_resp.json()["detail"]
+
+
+def test_delete_stale_processing_request(client, db_session, tmp_path, monkeypatch):
+    """DELETE /api/requests/{id} when status=processing is stale -> 204."""
+    from datetime import datetime, timedelta, timezone
+    from app.config import settings
+    from app.models.request import Request
+    from app.models.enums import RequestStatus
+
+    monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
+
+    token = get_auth_token(client, email="del_stale_proc@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    create_resp = client.post(
+        "/api/requests/",
+        json={"request_type": "account_opening", "sub_type": "individual"},
+        headers=headers,
+    )
+    req_id = create_resp.json()["id"]
+
+    req = db_session.query(Request).filter(Request.id == uuid.UUID(req_id)).first()
+    req.status = RequestStatus.PROCESSING
+    req.updated_at = datetime.now(timezone.utc) - timedelta(minutes=15)
+    db_session.commit()
+
+    del_resp = client.delete(f"/api/requests/{req_id}", headers=headers)
+    assert del_resp.status_code == 204
 
 
 def test_delete_nonexistent_request(client):

@@ -1,10 +1,15 @@
 from contextlib import asynccontextmanager
+import logging
 from pathlib import Path
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from app.api.deps import get_db
 from app.api.routes import accounts, auth, documents, employee, requests
 from app.config import settings
+from app.services.ocr.extractor import recover_stuck_processing_requests
+
+logger = logging.getLogger(__name__)
 
 
 @asynccontextmanager
@@ -12,6 +17,17 @@ async def lifespan(app: FastAPI):
     # Ensure upload directory exists
     upload_path = Path(settings.UPLOAD_DIR)
     upload_path.mkdir(parents=True, exist_ok=True)
+
+    # Recover any orphaned 'processing' requests left behind by a prior crash/restart
+    db_gen = app.dependency_overrides.get(get_db, get_db)()
+    try:
+        db = next(db_gen)
+        recover_stuck_processing_requests(db=db)
+    except Exception as exc:
+        logger.warning("Skipped startup stuck-request recovery: %s", exc)
+    finally:
+        db_gen.close()
+
     yield
 
 

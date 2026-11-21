@@ -20,7 +20,17 @@ def create_chat_model(provider: str, model_name: str, **kwargs: Any) -> BaseChat
 
     if provider_clean == "ollama":
         base_url = kwargs.pop("base_url", None) or settings.OLLAMA_BASE_URL
-        return ChatOllama(base_url=base_url, model=model_name, reasoning=False, **kwargs)
+        client_kwargs = dict(kwargs.pop("client_kwargs", None) or {})
+        default_timeout = getattr(settings, "LLM_TIMEOUT_SECONDS", None)
+        if "timeout" not in client_kwargs and isinstance(default_timeout, (int, float)) and default_timeout > 0:
+            client_kwargs["timeout"] = default_timeout
+        return ChatOllama(
+            base_url=base_url,
+            model=model_name,
+            reasoning=False,
+            client_kwargs=client_kwargs,
+            **kwargs,
+        )
     elif provider_clean == "openai":
         try:
             from langchain_openai import ChatOpenAI

@@ -1,14 +1,16 @@
 import base64
+from datetime import datetime, timezone
 import json
 import logging
 import mimetypes
 from pathlib import Path
-from typing import Any, Dict, Optional, Union
+from typing import Any, Dict, Optional, Set, Union
 from uuid import UUID
 
 from langchain_core.messages import HumanMessage
 from sqlalchemy.orm import Session
 
+from app.config import settings
 from app.database import SessionLocal
 from app.models.document import Document
 from app.models.enums import DocumentType, RequestStatus
@@ -19,6 +21,52 @@ from app.services.validation.business_rules import compute_auto_decision
 from app.services.validation.cross_validator import validate_request
 
 logger = logging.getLogger(__name__)
+_ACTIVE_PROCESSING_IDS: Set[UUID] = set()
+
+
+def is_processing_stale(req: Request, timeout_seconds: Optional[int] = None) -> bool:
+    """Return True when a PROCESSING request has no active worker and exceeded its timeout."""
+    if req.status != RequestStatus.PROCESSING:
+        return False
+    if req.id in _ACTIVE_PROCESSING_IDS:
+        return False
+    updated_at = req.updated_at or req.created_at
+    if updated_at is None:
+        return True
+    if updated_at.tzinfo is None:
+        updated_at = updated_at.replace(tzinfo=timezone.utc)
+    threshold = timeout_seconds if timeout_seconds is not None else settings.PROCESSING_TIMEOUT_SECONDS
+    return (datetime.now(timezone.utc) - updated_at).total_seconds() >= threshold
+
+
+def recover_stuck_processing_requests(db: Optional[Session] = None) -> int:
+    """Reset orphaned PROCESSING requests back to PENDING_UPLOAD (used on server startup)."""
+    should_close = False
+    if db is None:
+        db = SessionLocal()
+        should_close = True
+
+    try:
+        stuck_requests = (
+            db.query(Request)
+            .filter(Request.status == RequestStatus.PROCESSING)
+            .all()
+        )
+        for req in stuck_requests:
+            req.status = RequestStatus.PENDING_UPLOAD
+        if stuck_requests:
+            db.commit()
+            logger.warning(
+                "Recovered %d stuck processing request(s) back to pending_upload",
+                len(stuck_requests),
+            )
+        return len(stuck_requests)
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        if should_close:
+            db.close()
 
 
 def _parse_llm_json(raw_text: str) -> Dict[str, Any]:
@@ -143,6 +191,7 @@ def process_request_documents(request_id: UUID, db: Optional[Session] = None) ->
         db = SessionLocal()
         should_close = True
 
+    _ACTIVE_PROCESSING_IDS.add(request_id)
     try:
         documents = (
             db.query(Document)
@@ -178,7 +227,16 @@ def process_request_documents(request_id: UUID, db: Optional[Session] = None) ->
     except Exception as e:
         db.rollback()
         logger.error("Failed to process documents for request %s: %s", request_id, e)
+        try:
+            req = db.query(Request).filter(Request.id == request_id).first()
+            if req and req.status == RequestStatus.PROCESSING:
+                req.status = RequestStatus.PENDING_UPLOAD
+                db.commit()
+        except Exception as reset_err:
+            db.rollback()
+            logger.error("Failed to reset stuck status for request %s: %s", request_id, reset_err)
         raise
     finally:
+        _ACTIVE_PROCESSING_IDS.discard(request_id)
         if should_close:
             db.close()

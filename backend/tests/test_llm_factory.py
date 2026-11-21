@@ -12,11 +12,12 @@ from app.services.llm.factory import (
 
 
 def test_create_chat_model_ollama_default():
-    """Verify create_chat_model returns ChatOllama with default base_url and specified model."""
+    """Verify create_chat_model returns ChatOllama with default base_url, timeout, and specified model."""
     llm = create_chat_model("ollama", "qwen3.5:4b")
     assert isinstance(llm, ChatOllama)
     assert llm.model == "qwen3.5:4b"
     assert llm.base_url == settings.OLLAMA_BASE_URL
+    assert llm.client_kwargs.get("timeout") == settings.LLM_TIMEOUT_SECONDS
 
 
 def test_create_chat_model_ollama_custom_kwargs():

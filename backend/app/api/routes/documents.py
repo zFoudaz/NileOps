@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import uuid
 from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
@@ -9,7 +10,7 @@ from app.models.request import Request
 from app.models.user import User
 from app.schemas.document import DocumentResponse
 from app.schemas.request import ProcessResponse
-from app.services.ocr.extractor import process_request_documents
+from app.services.ocr.extractor import is_processing_stale, process_request_documents
 from app.services.request_types import get_handler
 from app.utils.file_storage import save_upload
 
@@ -109,8 +110,8 @@ def process_request(
             detail="Request not found",
         )
 
-    # 2. Verify request status is pending_upload
-    if req.status != RequestStatus.PENDING_UPLOAD:
+    # 2. Verify request status is pending_upload (or stale processing that timed out)
+    if req.status != RequestStatus.PENDING_UPLOAD and not is_processing_stale(req):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Request cannot be processed in '{req.status}' status",
@@ -128,8 +129,9 @@ def process_request(
             detail=f"Missing required documents: {missing_names}",
         )
 
-    # 3. Update request status to processing
+    # 3. Update request status to processing and refresh timestamp
     req.status = RequestStatus.PROCESSING
+    req.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(req)
 
