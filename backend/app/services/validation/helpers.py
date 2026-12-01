@@ -1,9 +1,13 @@
 from datetime import date, datetime
-from typing import Any, Optional
+from typing import TYPE_CHECKING, Any, Optional
 from uuid import UUID
 
 from app.models.document import Document
+from app.models.enums import DocumentType
 from app.models.validation_result import ValidationResult
+
+if TYPE_CHECKING:
+    from app.models.request import Request
 
 ARABIC_INDIC_TO_ASCII = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
 
@@ -52,14 +56,26 @@ def compute_age(birth_date: date, as_of: Optional[date] = None) -> int:
 
 
 def get_doc_data(doc: Optional[Document]) -> dict[str, Any]:
-    """Get corrected data if present, otherwise extracted data from a document."""
+    """Return merged extracted_data with corrected_data overrides."""
     if not doc:
         return {}
-    if doc.corrected_data is not None:
-        return doc.corrected_data
-    if doc.extracted_data is not None:
-        return doc.extracted_data
-    return {}
+    merged: dict[str, Any] = {}
+    if isinstance(doc.extracted_data, dict):
+        merged.update(doc.extracted_data)
+    if isinstance(doc.corrected_data, dict):
+        merged.update(doc.corrected_data)
+    return merged
+
+
+def format_expiry_date(raw_expiry: Any) -> Optional[str]:
+    """Normalize an extracted ID expiry date into ISO format when parseable."""
+    if not raw_expiry:
+        return None
+    parsed = parse_date(raw_expiry)
+    if parsed:
+        return parsed.isoformat()
+    cleaned = str(raw_expiry).strip()
+    return cleaned or None
 
 
 def index_documents_by_type(documents: list[Document]) -> dict[str, Document]:
@@ -111,4 +127,87 @@ def validate_id_expiry(request_id: UUID, back_doc: Optional[Document]) -> Valida
         rule_name="id_expiry",
         passed=passed,
         details=details,
+    )
+
+
+def validate_bank_account_match(
+    request: "Request",
+    docs_by_type: dict[str, Document],
+) -> ValidationResult:
+    """Shared validation rule checking customer has an active account matching uploaded National ID."""
+    active_accounts = [
+        acc
+        for acc in (request.customer.bank_accounts if request.customer else [])
+        if acc.status == "active"
+    ]
+    if not active_accounts:
+        return ValidationResult(
+            request_id=request.id,
+            rule_name="bank_account_check",
+            passed=False,
+            details={
+                "reason": "No active bank account found for customer",
+            },
+        )
+
+    front_doc = docs_by_type.get(DocumentType.NATIONAL_ID_FRONT.value.lower())
+    front_data = get_doc_data(front_doc)
+    raw_req_nid = front_data.get("national_id")
+    req_nid = normalize_digits(str(raw_req_nid)) if raw_req_nid else ""
+
+    accounts_with_nid = [a for a in active_accounts if a.national_id]
+    if not accounts_with_nid:
+        acc = active_accounts[0]
+        return ValidationResult(
+            request_id=request.id,
+            rule_name="bank_account_check",
+            passed=True,
+            details={
+                "account_number": acc.account_number,
+                "account_type": acc.account_type,
+            },
+        )
+
+    if not req_nid:
+        return ValidationResult(
+            request_id=request.id,
+            rule_name="bank_account_check",
+            passed=False,
+            details={
+                "reason": "National ID missing from front document to match bank account",
+            },
+        )
+
+    matching_acc = next(
+        (
+            a
+            for a in accounts_with_nid
+            if normalize_digits(str(a.national_id)) == req_nid
+        ),
+        None,
+    )
+    if matching_acc:
+        return ValidationResult(
+            request_id=request.id,
+            rule_name="bank_account_check",
+            passed=True,
+            details={
+                "account_number": matching_acc.account_number,
+                "account_type": matching_acc.account_type,
+                "national_id": req_nid,
+            },
+        )
+
+    return ValidationResult(
+        request_id=request.id,
+        rule_name="bank_account_check",
+        passed=False,
+        details={
+            "request_national_id": req_nid,
+            "account_national_ids": [
+                normalize_digits(str(a.national_id))
+                for a in accounts_with_nid
+            ],
+            "reason": "National ID does not match customer's active bank account",
+        },
     )

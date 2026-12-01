@@ -4,6 +4,7 @@ from app.models.enums import RequestType
 from app.services.request_types.account_opening import AccountOpeningHandler
 from app.services.request_types.base import RequestTypeHandler
 from app.services.request_types.card_issuance import CardIssuanceHandler
+from app.services.request_types.kyc_update import KycUpdateHandler
 
 _REGISTRY: Dict[str, RequestTypeHandler] = {}
 
@@ -37,3 +38,4 @@ def list_handlers() -> List[RequestTypeHandler]:
 # Register built-in request types
 register_handler(AccountOpeningHandler())
 register_handler(CardIssuanceHandler())
+register_handler(KycUpdateHandler())

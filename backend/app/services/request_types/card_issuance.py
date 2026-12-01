@@ -10,9 +10,8 @@ from app.models.user import User
 from app.models.validation_result import ValidationResult
 from app.services.request_types.base import RequestTypeHandler
 from app.services.validation.helpers import (
-    get_doc_data,
     index_documents_by_type,
-    normalize_digits,
+    validate_bank_account_match,
     validate_id_expiry,
 )
 
@@ -103,91 +102,6 @@ class CardIssuanceHandler(RequestTypeHandler):
 
         # 2. Active Bank Account & National ID Match Check (debit cards only)
         if sub_type == CardType.DEBIT.value:
-            active_accounts = [
-                acc
-                for acc in (request.customer.bank_accounts if request.customer else [])
-                if acc.status == "active"
-            ]
-            if not active_accounts:
-                results.append(
-                    ValidationResult(
-                        request_id=request.id,
-                        rule_name="bank_account_check",
-                        passed=False,
-                        details={
-                            "reason": "No active bank account found for customer",
-                        },
-                    )
-                )
-            else:
-                front_doc = docs_by_type.get(DocumentType.NATIONAL_ID_FRONT.value.lower())
-                front_data = get_doc_data(front_doc)
-                raw_req_nid = front_data.get("national_id")
-                req_nid = normalize_digits(str(raw_req_nid)) if raw_req_nid else ""
-
-                accounts_with_nid = [a for a in active_accounts if a.national_id]
-                if not accounts_with_nid:
-                    # Active account exists without stored NID (e.g. minimal seed)
-                    acc = active_accounts[0]
-                    results.append(
-                        ValidationResult(
-                            request_id=request.id,
-                            rule_name="bank_account_check",
-                            passed=True,
-                            details={
-                                "account_number": acc.account_number,
-                                "account_type": acc.account_type,
-                            },
-                        )
-                    )
-                elif not req_nid:
-                    results.append(
-                        ValidationResult(
-                            request_id=request.id,
-                            rule_name="bank_account_check",
-                            passed=False,
-                            details={
-                                "reason": "National ID missing from front document to match bank account",
-                            },
-                        )
-                    )
-                else:
-                    matching_acc = next(
-                        (
-                            a
-                            for a in accounts_with_nid
-                            if normalize_digits(str(a.national_id)) == req_nid
-                        ),
-                        None,
-                    )
-                    if matching_acc:
-                        results.append(
-                            ValidationResult(
-                                request_id=request.id,
-                                rule_name="bank_account_check",
-                                passed=True,
-                                details={
-                                    "account_number": matching_acc.account_number,
-                                    "account_type": matching_acc.account_type,
-                                    "national_id": req_nid,
-                                },
-                            )
-                        )
-                    else:
-                        results.append(
-                            ValidationResult(
-                                request_id=request.id,
-                                rule_name="bank_account_check",
-                                passed=False,
-                                details={
-                                    "request_national_id": req_nid,
-                                    "account_national_ids": [
-                                        normalize_digits(str(a.national_id))
-                                        for a in accounts_with_nid
-                                    ],
-                                    "reason": "National ID does not match customer's active bank account",
-                                },
-                            )
-                        )
+            results.append(validate_bank_account_match(request, docs_by_type))
 
         return results

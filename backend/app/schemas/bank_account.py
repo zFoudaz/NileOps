@@ -14,7 +14,11 @@ class BankAccountResponse(BaseModel):
     holder_name: str
     national_id: Optional[str] = None
     address: Optional[str] = None
+    id_expiry_date: Optional[str] = None
+    job: Optional[str] = None
+    marital_status: Optional[str] = None
     status: str
     created_at: datetime
+    updated_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)

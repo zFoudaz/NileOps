@@ -26,8 +26,19 @@ class RequestStatus(str, enum.Enum):
 class RequestType(str, enum.Enum):
     ACCOUNT_OPENING = "account_opening"
     CARD_ISSUANCE = "card_issuance"
+    KYC_UPDATE = "kyc_update"
     account_opening = "account_opening"
     card_issuance = "card_issuance"
+    kyc_update = "kyc_update"
+
+
+class KycUpdateType(str, enum.Enum):
+    ID_RENEWAL = "id_renewal"
+    ADDRESS_UPDATE = "address_update"
+    FULL_KYC = "full_kyc"
+    id_renewal = "id_renewal"
+    address_update = "address_update"
+    full_kyc = "full_kyc"
 
 
 class AccountType(str, enum.Enum):

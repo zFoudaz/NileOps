@@ -31,10 +31,20 @@ class BankAccount(Base):
     holder_name = Column(String(255), nullable=False)
     national_id = Column(String(20), nullable=True, index=True)
     address = Column(Text, nullable=True)
+    id_expiry_date = Column(String(32), nullable=True)
+    job = Column(String(255), nullable=True)
+    marital_status = Column(String(100), nullable=True)
     status = Column(String(20), nullable=False, default="active")
     created_at = Column(
         DateTime(timezone=True),
         server_default=func.now(),
+        default=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+    updated_at = Column(
+        DateTime(timezone=True),
+        server_default=func.now(),
+        onupdate=func.now(),
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )

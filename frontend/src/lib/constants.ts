@@ -94,6 +94,50 @@ export const REQUEST_TYPES_CONFIG: Record<RequestType, RequestTypeConfig> = {
       },
     },
   },
+  kyc_update: {
+    key: 'kyc_update',
+    title: 'تحديث بيانات العميل (KYC) لدى بنك نايل أوبس',
+    shortTitle: 'تحديث البيانات (KYC)',
+    description: 'حدّث بيانات بطاقتك أو محل إقامتك أو دخلك من خلال رفع المستندات الجديدة',
+    requiresBankAccount: true,
+    subTypes: {
+      id_renewal: {
+        key: 'id_renewal',
+        title: 'تجديد البطاقة / البيانات الشخصية',
+        badge: 'تجديد بطاقة',
+        ageRange: 'بطاقة رقم قومي جديدة',
+        description:
+          'تحديث تاريخ انتهاء البطاقة والاسم والعنوان والمهنة والحالة الاجتماعية من بطاقة الرقم القومي الجديدة.',
+        requiredDocs: ['national_id_front', 'national_id_back'],
+        requiresBankAccount: true,
+      },
+      address_update: {
+        key: 'address_update',
+        title: 'تحديث محل الإقامة',
+        badge: 'تحديث عنوان',
+        ageRange: 'إثبات سكن جديد',
+        description:
+          'تحديث عنوان السكن المسجل في البنك مع بطاقة الرقم القومي وإيصال مرافق أو عقد إيجار حديث.',
+        requiredDocs: ['national_id_front', 'national_id_back', 'proof_of_residence'],
+        requiresBankAccount: true,
+      },
+      full_kyc: {
+        key: 'full_kyc',
+        title: 'تحديث شامل للبيانات (KYC)',
+        badge: 'تحديث شامل',
+        ageRange: 'تحديث كامل',
+        description:
+          'تحديث كامل لبيانات الهوية ومحل الإقامة وإرفاق إثبات الدخل الجديد لمراجعة الموظف.',
+        requiredDocs: [
+          'national_id_front',
+          'national_id_back',
+          'proof_of_residence',
+          'proof_of_income',
+        ],
+        requiresBankAccount: true,
+      },
+    },
+  },
 };
 
 export function getSubTypeInfo(subType: string): {

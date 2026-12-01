@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -12,11 +12,12 @@ import { cn } from '@/lib/utils';
 
 export const NewRequestPage: React.FC = () => {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { createRequest, getMyAccounts, isLoading } = useRequests();
   const { toast } = useToast();
 
-  const requestTypeList = Object.values(REQUEST_TYPES_CONFIG);
-  const initialRequestType: RequestType = requestTypeList[0].key;
+  const allRequestTypes = Object.values(REQUEST_TYPES_CONFIG);
+  const initialRequestType: RequestType = allRequestTypes[0].key;
   const initialSubType = Object.keys(REQUEST_TYPES_CONFIG[initialRequestType].subTypes)[0];
 
   const [selectedRequestType, setSelectedRequestType] = useState<RequestType>(initialRequestType);
@@ -24,22 +25,39 @@ export const NewRequestPage: React.FC = () => {
   const [accounts, setAccounts] = useState<BankAccount[]>([]);
   const [accountsLoaded, setAccountsLoaded] = useState<boolean>(false);
 
+  const requestedTypeParam = searchParams.get('type');
+
   useEffect(() => {
     let ignore = false;
     const loadAccounts = async () => {
       const data = await getMyAccounts();
       if (!ignore) {
-        setAccounts(data.filter((a) => a.status === 'active'));
+        const active = data.filter((a) => a.status === 'active');
+        setAccounts(active);
         setAccountsLoaded(true);
+
+        if (requestedTypeParam && requestedTypeParam in REQUEST_TYPES_CONFIG) {
+          const targetCfg = REQUEST_TYPES_CONFIG[requestedTypeParam as RequestType];
+          if (!targetCfg.requiresBankAccount || active.length > 0) {
+            setSelectedRequestType(targetCfg.key);
+            const firstSub = Object.keys(targetCfg.subTypes)[0];
+            if (firstSub) {
+              setSelectedSubType(firstSub);
+            }
+          }
+        }
       }
     };
     void loadAccounts();
     return () => {
       ignore = true;
     };
-  }, [getMyAccounts]);
+  }, [getMyAccounts, requestedTypeParam]);
 
   const hasActiveAccount = accounts.length > 0;
+  const requestTypeList = allRequestTypes.filter(
+    (cfg) => !cfg.requiresBankAccount || (accountsLoaded && hasActiveAccount)
+  );
   const activeConfig = REQUEST_TYPES_CONFIG[selectedRequestType];
   const subTypeList = Object.values(activeConfig.subTypes);
   const selectedSubConfig = activeConfig.subTypes[selectedSubType];
@@ -88,7 +106,12 @@ export const NewRequestPage: React.FC = () => {
         {/* Step 1: Service Type */}
         <div className="space-y-3">
           <div className="text-[14px] font-semibold text-[var(--teal)]">1. نوع الخدمة</div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div
+            className={cn(
+              'grid grid-cols-1 sm:grid-cols-2 gap-4',
+              requestTypeList.length >= 3 && 'lg:grid-cols-3'
+            )}
+          >
             {requestTypeList.map((cfg) => {
               const isSelected = selectedRequestType === cfg.key;
               return (
@@ -178,7 +201,7 @@ export const NewRequestPage: React.FC = () => {
           <Alert variant="warning">
             <AlertDescription className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <span>
-                ! لإصدار بطاقة الخصم المباشر، يجب أن يكون لديك حساب بنكي مفعل أولاً.
+                ! هذه الخدمة تتطلب وجود حساب بنكي مفعل أولاً قبل التقديم.
               </span>
               <Button
                 type="button"

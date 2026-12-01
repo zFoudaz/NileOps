@@ -82,6 +82,9 @@ export const ExtractedDataForm: React.FC<ExtractedDataFormProps> = ({
         mismatchFields.add('father_national_id');
         mismatchFields.add('national_id');
       }
+      if (vr.rule_name === 'bank_account_check') {
+        mismatchFields.add('national_id');
+      }
     }
   }
 

@@ -100,19 +100,58 @@ export const DashboardPage: React.FC = () => {
             {accounts.map((acc) => {
               const typeMeta = getSubTypeInfo(acc.account_type);
               return (
-                <Card key={acc.id} className="p-4 flex items-center justify-between gap-3 flex-wrap">
-                  <div>
-                    <div className="flex items-center gap-2 mb-1">
-                      <b className="text-[15px]">{typeMeta.title}</b>
-                      <Badge variant="success">✓ مفعل</Badge>
+                <Card key={acc.id} className="p-4 flex flex-col justify-between gap-3">
+                  <div className="flex items-start justify-between gap-3 flex-wrap">
+                    <div>
+                      <div className="flex items-center gap-2 mb-1">
+                        <b className="text-[15px]">{typeMeta.title}</b>
+                        <Badge variant="success">✓ مفعل</Badge>
+                      </div>
+                      <div className="ltr text-[15px] font-bold text-[var(--teal)] tracking-wider">
+                        {acc.account_number}
+                      </div>
+                      <div className="text-[13px] text-[var(--mut)] mt-0.5">
+                        {acc.holder_name}
+                      </div>
                     </div>
-                    <div className="ltr text-[15px] font-bold text-[var(--teal)] tracking-wider">
-                      {acc.account_number}
-                    </div>
-                    <div className="text-[13px] text-[var(--mut)] mt-0.5">
-                      {acc.holder_name}
-                    </div>
+
+                    {acc.status === 'active' && (
+                      <Link to="/requests/new?type=kyc_update">
+                        <Button type="button" variant="outline" size="sm">
+                          تحديث البيانات (KYC)
+                        </Button>
+                      </Link>
+                    )}
                   </div>
+
+                  {(acc.address || acc.id_expiry_date || acc.job || acc.marital_status) && (
+                    <div className="pt-2.5 border-t border-[var(--line)] grid grid-cols-2 gap-x-4 gap-y-1.5 text-[12px]">
+                      {acc.address && (
+                        <div className="col-span-2">
+                          <span className="text-[var(--mut)]">العنوان: </span>
+                          <span className="font-medium text-[var(--ink)]">{acc.address}</span>
+                        </div>
+                      )}
+                      {acc.id_expiry_date && (
+                        <div>
+                          <span className="text-[var(--mut)]">انتهاء البطاقة: </span>
+                          <span className="ltr font-medium text-[var(--ink)]">{acc.id_expiry_date}</span>
+                        </div>
+                      )}
+                      {acc.job && (
+                        <div>
+                          <span className="text-[var(--mut)]">المهنة: </span>
+                          <span className="font-medium text-[var(--ink)]">{acc.job}</span>
+                        </div>
+                      )}
+                      {acc.marital_status && (
+                        <div>
+                          <span className="text-[var(--mut)]">الحالة الاجتماعية: </span>
+                          <span className="font-medium text-[var(--ink)]">{acc.marital_status}</span>
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </Card>
               );
             })}

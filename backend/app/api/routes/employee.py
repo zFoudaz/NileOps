@@ -5,14 +5,16 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_role
-from app.models.enums import RequestStatus, UserRole
+from app.models.enums import DocumentType, RequestStatus, RequestType, UserRole
 from app.models.request import Request
 from app.models.user import User
+from app.schemas.bank_account import BankAccountResponse
 from app.schemas.document import DocumentResponse
 from app.schemas.request import EmployeeRequestResponse, VerifyRequest
 from app.schemas.user import UserResponse
 from app.schemas.validation_result import ValidationResultResponse
 from app.services.request_types import get_handler
+from app.services.validation.helpers import get_doc_data, normalize_digits
 
 router = APIRouter(dependencies=[Depends(require_role(UserRole.EMPLOYEE))])
 
@@ -45,6 +47,46 @@ def _to_employee_response(req: Request) -> EmployeeRequestResponse:
         for vr in req.validation_results
     ]
 
+    current_account_dto: Optional[BankAccountResponse] = None
+    req_type_val = (
+        req.request_type.value.lower()
+        if hasattr(req.request_type, "value")
+        else str(req.request_type).lower()
+    )
+    if req_type_val == RequestType.KYC_UPDATE.value and req.customer:
+        active_accounts = sorted(
+            [a for a in (req.customer.bank_accounts or []) if a.status == "active"],
+            key=lambda a: a.created_at,
+            reverse=True,
+        )
+        if active_accounts:
+            front_doc = next(
+                (
+                    d
+                    for d in (req.documents or [])
+                    if (
+                        d.document_type.value.lower()
+                        if hasattr(d.document_type, "value")
+                        else str(d.document_type).lower()
+                    )
+                    == DocumentType.NATIONAL_ID_FRONT.value
+                ),
+                None,
+            )
+            front_nid_raw = get_doc_data(front_doc).get("national_id")
+            front_nid = normalize_digits(str(front_nid_raw)) if front_nid_raw else ""
+            matched_acc = None
+            if front_nid:
+                matched_acc = next(
+                    (
+                        a
+                        for a in active_accounts
+                        if a.national_id and normalize_digits(str(a.national_id)) == front_nid
+                    ),
+                    None,
+                )
+            current_account_dto = BankAccountResponse.model_validate(matched_acc or active_accounts[0])
+
     return EmployeeRequestResponse(
         id=req.id,
         customer_id=req.customer_id,
@@ -65,6 +107,7 @@ def _to_employee_response(req: Request) -> EmployeeRequestResponse:
         documents=docs,
         validation_results=val_results,
         required_documents=req.required_documents,
+        current_account=current_account_dto,
     )
 
 

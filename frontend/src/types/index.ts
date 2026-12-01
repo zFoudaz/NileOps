@@ -8,11 +8,13 @@ export type RequestStatus =
   | 'approved'
   | 'rejected';
 
-export type RequestType = 'account_opening' | 'card_issuance';
+export type RequestType = 'account_opening' | 'card_issuance' | 'kyc_update';
 
 export type AccountType = 'individual' | 'youth' | 'minor';
 
 export type CardType = 'prepaid' | 'debit' | 'credit';
+
+export type KycUpdateType = 'id_renewal' | 'address_update' | 'full_kyc';
 
 export type DocumentType =
   | 'national_id_front'
@@ -109,6 +111,7 @@ export interface BankRequest {
   customer_name?: string | null;
   customer_email?: string | null;
   verifier_name?: string | null;
+  current_account?: BankAccount | null;
 }
 
 export interface BankAccount {
@@ -120,8 +123,12 @@ export interface BankAccount {
   holder_name: string;
   national_id?: string | null;
   address?: string | null;
+  id_expiry_date?: string | null;
+  job?: string | null;
+  marital_status?: string | null;
   status: string;
   created_at: string;
+  updated_at?: string | null;
 }
 
 export interface RequestCreatePayload {
@@ -144,6 +151,7 @@ export interface RequestTypeConfig {
   title: string;
   shortTitle: string;
   description: string;
+  requiresBankAccount?: boolean;
   subTypes: Record<string, SubTypeConfig>;
 }
 

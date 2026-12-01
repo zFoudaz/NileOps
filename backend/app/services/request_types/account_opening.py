@@ -11,6 +11,7 @@ from app.models.validation_result import ValidationResult
 from app.services.request_types.base import RequestTypeHandler
 from app.services.validation.helpers import (
     compute_age,
+    format_expiry_date,
     get_doc_data,
     index_documents_by_type,
     normalize_digits,
@@ -253,6 +254,10 @@ class AccountOpeningHandler(RequestTypeHandler):
             guardian_data = get_doc_data(
                 docs_by_type.get(DocumentType.GUARDIAN_NATIONAL_ID_FRONT.value.lower())
             )
+            back_doc = (
+                docs_by_type.get(DocumentType.GUARDIAN_NATIONAL_ID_BACK.value.lower())
+                or docs_by_type.get(DocumentType.NATIONAL_ID_BACK.value.lower())
+            )
             holder_name = (
                 birth_data.get("child_name")
                 or guardian_data.get("name")
@@ -271,11 +276,19 @@ class AccountOpeningHandler(RequestTypeHandler):
             residence_data = get_doc_data(
                 docs_by_type.get(DocumentType.PROOF_OF_RESIDENCE.value.lower())
             )
+            back_doc = docs_by_type.get(DocumentType.NATIONAL_ID_BACK.value.lower())
             holder_name = front_data.get("name") or residence_data.get("holder_name") or holder_name
             raw_nid = front_data.get("national_id")
             if raw_nid:
                 national_id = normalize_digits(str(raw_nid))
             address = front_data.get("address") or residence_data.get("address")
+
+        back_data = get_doc_data(back_doc)
+        id_expiry_date = format_expiry_date(back_data.get("expiry_date"))
+        raw_job = back_data.get("job")
+        job = str(raw_job).strip() or None if raw_job is not None else None
+        raw_marital = back_data.get("marital_status")
+        marital_status = str(raw_marital).strip() or None if raw_marital is not None else None
 
         account = BankAccount(
             user_id=request.customer_id,
@@ -284,6 +297,9 @@ class AccountOpeningHandler(RequestTypeHandler):
             holder_name=str(holder_name),
             national_id=national_id,
             address=str(address) if address else None,
+            id_expiry_date=id_expiry_date,
+            job=job,
+            marital_status=marital_status,
             status="active",
         )
         db.add(account)

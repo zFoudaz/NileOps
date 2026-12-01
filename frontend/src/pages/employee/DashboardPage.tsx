@@ -256,6 +256,9 @@ export const EmployeeDashboardPage: React.FC = () => {
                 <SelectItem value="prepaid">بطاقة مسبوقة الدفع</SelectItem>
                 <SelectItem value="debit">بطاقة خصم مباشر</SelectItem>
                 <SelectItem value="credit">بطاقة ائتمانية</SelectItem>
+                <SelectItem value="id_renewal">تجديد بطاقة (KYC)</SelectItem>
+                <SelectItem value="address_update">تحديث عنوان (KYC)</SelectItem>
+                <SelectItem value="full_kyc">تحديث شامل (KYC)</SelectItem>
               </SelectContent>
             </Select>
           </div>

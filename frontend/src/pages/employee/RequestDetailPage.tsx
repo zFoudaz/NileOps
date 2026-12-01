@@ -113,6 +113,82 @@ export const EmployeeRequestDetailPage: React.FC = () => {
     return null;
   }, [request]);
 
+  const kycComparisonRows = useMemo(() => {
+    if (!request || request.request_type !== 'kyc_update' || !request.current_account) return [];
+
+    const docDataByType: Record<string, Record<string, unknown>> = {};
+    for (const doc of request.documents || []) {
+      docDataByType[doc.document_type] = {
+        ...(doc.extracted_data || {}),
+        ...(doc.corrected_data || {}),
+      };
+    }
+
+    const frontData = docDataByType.national_id_front || {};
+    const backData = docDataByType.national_id_back || {};
+    const residenceData = docDataByType.proof_of_residence || {};
+    const prioritizeResidence =
+      request.sub_type === 'address_update' || request.sub_type === 'full_kyc';
+
+    const cleanVal = (v: unknown): string | null => {
+      if (v === null || v === undefined) return null;
+      const s = String(v).trim();
+      return s || null;
+    };
+
+    const proposedName = cleanVal(frontData.name);
+    const proposedAddress = prioritizeResidence
+      ? cleanVal(residenceData.address) || cleanVal(frontData.address)
+      : cleanVal(frontData.address);
+    const proposedExpiry = cleanVal(backData.expiry_date);
+    const proposedJob = cleanVal(backData.job);
+    const proposedMarital = cleanVal(backData.marital_status);
+
+    const acc = request.current_account;
+    const rows = [
+      {
+        key: 'holder_name',
+        label: 'الاسم بالكامل',
+        current: acc.holder_name || '—',
+        proposed: proposedName || '—',
+        ltr: false,
+      },
+      {
+        key: 'address',
+        label: 'محل الإقامة / العنوان',
+        current: acc.address || '—',
+        proposed: proposedAddress || '—',
+        ltr: false,
+      },
+      {
+        key: 'id_expiry_date',
+        label: 'تاريخ انتهاء البطاقة',
+        current: acc.id_expiry_date || '—',
+        proposed: proposedExpiry || '—',
+        ltr: true,
+      },
+      {
+        key: 'job',
+        label: 'المهنة / الوظيفة',
+        current: acc.job || '—',
+        proposed: proposedJob || '—',
+        ltr: false,
+      },
+      {
+        key: 'marital_status',
+        label: 'الحالة الاجتماعية',
+        current: acc.marital_status || '—',
+        proposed: proposedMarital || '—',
+        ltr: false,
+      },
+    ];
+
+    return rows.map((row) => ({
+      ...row,
+      changed: row.proposed !== '—' && row.proposed !== row.current,
+    }));
+  }, [request]);
+
   const handleApprove = async () => {
     if (!id) return;
     setIsSubmitting(true);
@@ -278,6 +354,50 @@ export const EmployeeRequestDetailPage: React.FC = () => {
 
         {/* Data Comparison & Checks Column */}
         <div className="flex-1 basis-[420px] min-w-0 space-y-4">
+          {/* Current Account vs Proposed KYC Update Comparison */}
+          {request.request_type === 'kyc_update' && request.current_account && (
+            <Card className="p-5">
+              <div className="flex items-center justify-between gap-2 flex-wrap mb-3">
+                <b className="text-[15px]">مقارنة بيانات الحساب (الحالي مقابل المقترح)</b>
+                <span className="ltr text-[12px] font-semibold text-[var(--teal)]">
+                  {request.current_account.account_number}
+                </span>
+              </div>
+
+              {request.status === 'approved' && (
+                <p className="text-[12px] text-[var(--ok)] font-medium mt-0 mb-3">
+                  ✓ تم تطبيق هذا التحديث وتظهر القيم المحدثة حالياً في الحساب البنكي.
+                </p>
+              )}
+
+              <Table>
+                <TableHeader>
+                  <TableRow className="hover:bg-transparent">
+                    <TableHead>الحقل</TableHead>
+                    <TableHead>البيانات الحالية بالحساب</TableHead>
+                    <TableHead>البيانات الجديدة المقترحة</TableHead>
+                  </TableRow>
+                </TableHeader>
+                <TableBody>
+                  {kycComparisonRows.map((row) => (
+                    <TableRow key={row.key} className="hover:bg-transparent">
+                      <TableCell>{row.label}</TableCell>
+                      <TableCell>
+                        <span className={row.ltr ? 'ltr' : ''}>{row.current}</span>
+                      </TableCell>
+                      <TableCell
+                        className={row.changed ? 'bg-[var(--warn-bg)] font-semibold' : ''}
+                      >
+                        <span className={row.ltr ? 'ltr' : ''}>{row.proposed}</span>{' '}
+                        {row.changed ? '≠ تحديث' : ''}
+                      </TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </Card>
+          )}
+
           {/* Extracted vs Customer Correction Comparison */}
           <Card className="p-5">
             <b className="block text-[15px] mb-3">البيانات: القراءة الأصلية مقابل تصحيح العميل</b>
