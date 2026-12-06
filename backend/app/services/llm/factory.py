@@ -1,7 +1,7 @@
 import logging
 from typing import Any
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_ollama import ChatOllama
+from langchain_ollama import ChatOllama, OllamaEmbeddings
 
 from app.config import settings
 
@@ -70,3 +70,24 @@ def get_parser_llm(**kwargs: Any) -> BaseChatModel:
     if base_url and isinstance(base_url, str):
         kwargs["base_url"] = base_url
     return create_chat_model(settings.PARSER_PROVIDER, settings.PARSER_MODEL, **kwargs)
+
+
+def get_chat_llm(**kwargs: Any) -> BaseChatModel:
+    """Instantiate the chat model configured for the customer Agentic RAG assistant."""
+    base_url = kwargs.pop("base_url", None) or getattr(settings, "CHAT_BASE_URL", None)
+    if base_url and isinstance(base_url, str) and base_url.strip():
+        kwargs["base_url"] = base_url
+    kwargs.setdefault("temperature", 0.2)
+    return create_chat_model(settings.CHAT_PROVIDER, settings.CHAT_MODEL, **kwargs)
+
+
+def get_embeddings(**kwargs: Any) -> OllamaEmbeddings:
+    """Instantiate the local Ollama embeddings model configured for RAG."""
+    model = kwargs.pop("model", None) or settings.EMBEDDING_MODEL
+    base_url = (
+        kwargs.pop("base_url", None)
+        or getattr(settings, "EMBEDDING_BASE_URL", None)
+        or settings.OLLAMA_BASE_URL
+    )
+    kwargs.setdefault("num_ctx", 2048)
+    return OllamaEmbeddings(model=model, base_url=base_url, **kwargs)

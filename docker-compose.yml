@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    image: pgvector/pgvector:pg16
     container_name: nileops-postgres
     restart: unless-stopped
     env_file:
@@ -48,6 +48,12 @@ services:
       - PARSER_PROVIDER=${PARSER_PROVIDER:-ollama}
       - PARSER_MODEL=${PARSER_MODEL:-qwen3.5:4b}
       - PARSER_BASE_URL=${PARSER_BASE_URL:-}
+      - CHAT_PROVIDER=${CHAT_PROVIDER:-ollama}
+      - CHAT_MODEL=${CHAT_MODEL:-qwen3.5:4b}
+      - CHAT_BASE_URL=${CHAT_BASE_URL:-}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-qwen3-embedding:0.6b}
+      - EMBEDDING_BASE_URL=${EMBEDDING_BASE_URL:-}
+      - KNOWLEDGE_BASE_DIR=${KNOWLEDGE_BASE_DIR:-knowledge_base}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - OPENAI_BASE_URL=${OPENAI_BASE_URL:-}
       - UPLOAD_DIR=uploads
@@ -58,6 +64,7 @@ services:
       - "8000:8000"
     volumes:
       - ./backend/uploads:/app/uploads
+      - ./backend/knowledge_base:/app/knowledge_base:ro
       - ./sample_documents:/app/sample_documents:ro
     depends_on:
       postgres:

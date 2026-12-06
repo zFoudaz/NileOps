@@ -1,11 +1,13 @@
 import React from 'react';
-import { Link, Outlet, useNavigate } from 'react-router-dom';
+import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth';
 import { Button } from '@/components/ui/button';
+import { ChatWidget } from '@/components/chat/ChatWidget';
 
 export const AppLayout: React.FC = () => {
   const { user, role, logout } = useAuth();
   const navigate = useNavigate();
+  const location = useLocation();
 
   const handleLogout = () => {
     logout();
@@ -45,6 +47,8 @@ export const AppLayout: React.FC = () => {
       <main className="flex-1 w-full max-w-[1200px] mx-auto px-4 sm:px-5 pt-7 pb-16">
         <Outlet />
       </main>
+
+      {role === 'customer' && location.pathname !== '/chat' && <ChatWidget />}
     </div>
   );
 };

@@ -11,6 +11,7 @@ import { NewRequestPage } from '@/pages/customer/NewRequestPage';
 import { UploadDocumentsPage } from '@/pages/customer/UploadDocumentsPage';
 import { ReviewDataPage } from '@/pages/customer/ReviewDataPage';
 import { RequestStatusPage } from '@/pages/customer/RequestStatusPage';
+import { ChatPage } from '@/pages/customer/ChatPage';
 import { EmployeeDashboardPage } from '@/pages/employee/DashboardPage';
 import { EmployeeRequestDetailPage } from '@/pages/employee/RequestDetailPage';
 import { Loader2 } from 'lucide-react';
@@ -124,6 +125,14 @@ export const App: React.FC = () => {
                 element={
                   <ProtectedRoute requiredRole="customer">
                     <RequestStatusPage />
+                  </ProtectedRoute>
+                }
+              />
+              <Route
+                path="/chat"
+                element={
+                  <ProtectedRoute requiredRole="customer">
+                    <ChatPage />
                   </ProtectedRoute>
                 }
               />

@@ -14,6 +14,15 @@ class Settings(BaseSettings):
     PARSER_PROVIDER: str = "ollama"
     PARSER_MODEL: str = "qwen3.5:4b"
     PARSER_BASE_URL: str = ""
+    CHAT_PROVIDER: str = "ollama"
+    CHAT_MODEL: str = "qwen3.5:4b"
+    CHAT_BASE_URL: str = ""
+    EMBEDDING_MODEL: str = "qwen3-embedding:0.6b"
+    EMBEDDING_BASE_URL: str = ""
+    KNOWLEDGE_BASE_DIR: str = "knowledge_base"
+    RAG_TOP_K: int = 5
+    RAG_AUTO_INDEX_ON_STARTUP: bool = True
+    AGENT_MAX_ITERATIONS: int = 6
     OPENAI_API_KEY: str = ""
     OPENAI_BASE_URL: str = ""
     LLM_TIMEOUT_SECONDS: int = 120

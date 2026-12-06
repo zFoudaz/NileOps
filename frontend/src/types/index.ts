@@ -171,3 +171,26 @@ export interface VerifyPayload {
   reason?: string;
   notes?: string;
 }
+
+export interface ChatSession {
+  id: string;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  session_id: string;
+  role: 'user' | 'assistant' | string;
+  content: string;
+  sources?: string[] | null;
+  tools_used?: string[] | null;
+  created_at: string;
+}
+
+export interface ChatTurnResponse {
+  session: ChatSession;
+  user_message: ChatMessage;
+  assistant_message: ChatMessage;
+}

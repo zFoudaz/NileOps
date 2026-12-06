@@ -5,9 +5,10 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from app.api.deps import get_db
-from app.api.routes import accounts, auth, documents, employee, requests
+from app.api.routes import accounts, auth, chat, documents, employee, requests
 from app.config import settings
 from app.services.ocr.extractor import recover_stuck_processing_requests
+from app.services.rag.indexer import sync_knowledge_base
 
 logger = logging.getLogger(__name__)
 
@@ -23,6 +24,11 @@ async def lifespan(app: FastAPI):
     try:
         db = next(db_gen)
         recover_stuck_processing_requests(db=db)
+        if settings.RAG_AUTO_INDEX_ON_STARTUP and db.bind is not None and db.bind.dialect.name != "sqlite":
+            try:
+                sync_knowledge_base(db=db)
+            except Exception as exc:
+                logger.warning("Skipped startup RAG knowledge base sync: %s", exc)
     except Exception as exc:
         logger.warning("Skipped startup stuck-request recovery: %s", exc)
     finally:
@@ -53,6 +59,7 @@ app.include_router(accounts.router, prefix="/api/accounts", tags=["accounts"])
 app.include_router(requests.router, prefix="/api/requests", tags=["requests"])
 app.include_router(documents.router, prefix="/api/requests", tags=["documents"])
 app.include_router(employee.router, prefix="/api/employee", tags=["employee"])
+app.include_router(chat.router, prefix="/api/chat", tags=["chat"])
 
 # Ensure upload directory exists for static mounting
 Path(settings.UPLOAD_DIR).mkdir(parents=True, exist_ok=True)

@@ -14,6 +14,8 @@ from app.models.bank_account import BankAccount
 from app.models.request import Request
 from app.models.document import Document
 from app.models.validation_result import ValidationResult
+from app.models.knowledge import KnowledgeChunk, KnowledgeIndexState
+from app.models.chat import ChatSession, ChatMessage
 
 __all__ = [
     "Base",
@@ -30,4 +32,8 @@ __all__ = [
     "Request",
     "Document",
     "ValidationResult",
+    "KnowledgeChunk",
+    "KnowledgeIndexState",
+    "ChatSession",
+    "ChatMessage",
 ]

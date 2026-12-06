@@ -11,6 +11,13 @@ from app.schemas.request import (
     RequestResponse,
     ValidationResultResponse,
 )
+from app.schemas.chat import (
+    ChatMessageCreate,
+    ChatMessageResponse,
+    ChatSessionCreate,
+    ChatSessionResponse,
+    ChatTurnResponse,
+)
 
 __all__ = [
     "UserRegister",
@@ -22,4 +29,9 @@ __all__ = [
     "RequestCreate",
     "RequestResponse",
     "ValidationResultResponse",
+    "ChatSessionCreate",
+    "ChatSessionResponse",
+    "ChatMessageCreate",
+    "ChatMessageResponse",
+    "ChatTurnResponse",
 ]
