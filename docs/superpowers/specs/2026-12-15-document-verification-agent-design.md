@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-15  
 **Branch:** `feat/document-verification-agent` (branched from `master`)  
-**Status:** Draft awaiting approval
+**Status:** Approved
 
 ---
 
@@ -30,7 +30,6 @@ If anything fails across those four layers, the document is flagged as **AI-reje
 - Produce a clear **Accepted / Rejected** verdict, structured per-layer check results, soft warnings, an out-of-band manual check reminder list, and a **short Arabic explanation paragraph** per verified document.
 - Keep all AI verification outputs **strictly employee-only** (never exposed via customer APIs, customer UI, or the customer RAG chatbot).
 - Block employee Approve/Reject decisions while AI verification is still `pending` or `running` (with a stale-timeout safety valve so hung runs never permanently deadlock decisions).
-- Allow employees to manually re-trigger AI verification on a `pending_review` request.
 
 ## Non-Goals
 
@@ -92,7 +91,7 @@ If anything fails across those four layers, the document is flagged as **AI-reje
 
 #### 1.4 Background Verification Worker (`verify_request_documents`)
 - Tracks in-flight request IDs in `_ACTIVE_VERIFICATION_IDS` (mirroring `_ACTIVE_PROCESSING_IDS` in `services/ocr/extractor.py`).
-- Startup recovery hook `recover_stuck_verifications(db)` registered in `app/main.py` lifespan resets any orphaned `pending`/`running` rows to `status = "failed"` with an actionable Arabic retry message.
+- Startup recovery hook `recover_stuck_verifications(db)` registered in `app/main.py` lifespan resets any orphaned `pending`/`running` rows to `status = "failed"` with a clear Arabic message directing the employee to review the document manually.
 - Processes verifiable documents sequentially, running `proof_of_income` **before** `guarantee_proof` on `card_issuance/credit` so the guarantee agent can cross-check employer/holder info against extracted income details.
 - Persists each `DocumentVerification` record (`status = "completed"`, `verdict`, `detected_subtype`, `summary_ar`, `extracted_fields`, `checks`, `warnings`, `out_of_band_checklist`, `tools_used`, `model_name`). On unhandled error/timeout, sets `status = "failed"` and records `error_message`.
 - Recomputes `req.auto_decision` (only while `req.status == RequestStatus.PENDING_REVIEW`):
@@ -103,15 +102,9 @@ If anything fails across those four layers, the document is flagged as **AI-reje
 
 #### 1.5 Blocking Employee Approval/Rejection While Verification Runs *(User Decision)*
 - `POST /api/employee/requests/{id}/verify` checks whether any `DocumentVerification` row on the request has `status in ("pending", "running")`:
-  - First runs a stale check (`is_verification_stale(dv)`: not in `_ACTIVE_VERIFICATION_IDS` and `now - dv.updated_at >= settings.VERIFICATION_TIMEOUT_SECONDS`). Any stale rows are transitioned to `status = "failed"` with a timeout message so an orphaned background job never deadlocks employees permanently.
+  - First runs a stale check (`is_verification_stale(dv)`: not in `_ACTIVE_VERIFICATION_IDS` and `now - dv.updated_at >= settings.VERIFICATION_TIMEOUT_SECONDS`). Any stale rows are transitioned to `status = "failed"` with a timeout message directing the employee to review the document manually so an orphaned background job never deadlocks employees permanently.
   - If any non-stale verification is still `pending` or `running`, `/verify` returns **`409 Conflict`** with detail `"AI document verification is still in progress. Please wait until verification completes."`.
-- Once all rows are `completed` or `failed`, the employee can approve or reject normally (and can also click **Re-verify** if a run failed).
-
-#### 1.6 Employee Manual Re-Verification (`POST /api/employee/requests/{id}/reverify`)
-- Requires `UserRole.EMPLOYEE`.
-- Enforces already-decided `409 Conflict` check, `PENDING_REVIEW` status check, and Redis review-lock ownership check (same guards as `/verify`).
-- Returns `409 Conflict` if a non-stale verification is already actively running for that request.
-- Resets verifiable documents' `DocumentVerification` rows to `pending`, refreshes `req.auto_decision` (`AUTO_REJECTED` if a standard auto-reject rule failed, else `None`), enqueues `verify_request_documents(req.id)`, and returns **`202 Accepted`** with the updated `EmployeeRequestResponse`.
+- Once all rows are `completed` or `failed`, the employee can approve or reject normally.
 
 ---
 
@@ -244,9 +237,7 @@ Add `document_verifications` relationship (`cascade="all, delete-orphan"`) on `R
 ### 5. API Contracts & Strict Employee-Only Isolation
 
 - **Employee schemas (`backend/app/schemas/document_verification.py` + `EmployeeRequestResponse`):**
-  - Add `document_verifications: List[DocumentVerificationResponse] = Field(default_factory=list)` to `EmployeeRequestResponse` (returned by `GET /api/employee/requests`, `GET /api/employee/requests/{id}`, `POST /api/employee/requests/{id}/verify`, and `POST /api/employee/requests/{id}/reverify`).
-- **New employee endpoint:**
-  - `POST /api/employee/requests/{id}/reverify` (`202 Accepted`) — re-runs the Verification Agent on verifiable documents for a `pending_review` request.
+  - Add `document_verifications: List[DocumentVerificationResponse] = Field(default_factory=list)` to `EmployeeRequestResponse` (returned by `GET /api/employee/requests`, `GET /api/employee/requests/{id}`, and `POST /api/employee/requests/{id}/verify`).
 - **Strict Customer Privacy Isolation *(architectural call)*:**
   - `RequestResponse`, `ExtractedDataResponse`, `DocumentResponse`, and customer chat tools (`list_my_requests`, `get_request_details`) **never** include `document_verifications`.
   - On customer endpoints and customer chat tools, for requests whose sub-type requires `agent_verified_documents`, `auto_decision` is computed strictly as `AUTO_REJECTED` if a customer-visible standard `auto_reject_rules` check failed, and `None` otherwise — preventing customers from seeing either a misleading `auto_approved` banner or an unexplained `auto_rejected` caused by employee-only AI fraud flags.
@@ -264,7 +255,6 @@ Add `document_verifications` relationship (`cascade="all, delete-orphan"`) on `R
     - Soft warnings callout (e.g., omitted National ID fallback or ID job title mismatch).
     - Compact key extracted fields strip (holder name, National ID, employer, net salary, issue date / certificate number, guarantee amount, maturity date).
     - Collapsible 4-layer check breakdown (`الفحص البصري`, `جودة وبيانات الصورة`, `التواريخ والحداثة`, `الحسابات والسياسة`, `المطابقة مع المستندات`) + `قائمة التحقق اليدوي للموظف` (out-of-band checklist) + tools audit tag.
-  - Header action `"إعادة الفحص الذكي"` calling `POST /api/employee/requests/{id}/reverify` (enabled on `pending_review` when not locked by another employee and not currently running).
 - **Employee Review Locking & Blocking (`EmployeeRequestDetailPage`):**
   - Polls every 3 seconds while any `document_verifications` entry has `status === 'pending' || status === 'running'`, stopping automatically once complete or unmounted.
   - Disables **Approve** and **Reject** buttons with a clear info banner (*"جاري الفحص الذكي للمستندات — يرجى الانتظار حتى اكتمال التحقق قبل اتخاذ القرار."*) while verification is in progress.
