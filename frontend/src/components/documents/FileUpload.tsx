@@ -173,9 +173,6 @@ export const FileUpload: React.FC<FileUploadProps> = ({
 
           <div className="flex-1 min-w-0 text-center sm:text-right">
             <p className="text-[14px] font-semibold text-[var(--ok)]">تم حفظ المستند بنجاح</p>
-            <p className="text-[12px] text-[var(--mut)] mt-0.5 truncate ltr">
-              {existingDoc?.file_path || 'تم رفع الملف وجاهز للفحص'}
-            </p>
           </div>
 
           <Button
