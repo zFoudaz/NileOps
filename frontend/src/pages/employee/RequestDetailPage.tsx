@@ -518,9 +518,9 @@ export const EmployeeRequestDetailPage: React.FC = () => {
       )}
 
       {/* Two-Column Split: Documents + Comparison & Checks */}
-      <div className="flex flex-wrap gap-5 items-start">
+      <div className="flex flex-col min-[840px]:flex-row gap-5 items-start">
         {/* Documents Column */}
-        <div className="flex-1 basis-[340px] min-w-0">
+        <div className="w-full min-[840px]:w-auto min-[840px]:flex-[1_1_340px] min-w-0 min-[840px]:sticky min-[840px]:top-20">
           <DocumentViewer
             documents={request.documents || []}
             selectedDocumentId={selectedDocId}
@@ -529,7 +529,7 @@ export const EmployeeRequestDetailPage: React.FC = () => {
         </div>
 
         {/* Data Comparison & Checks Column */}
-        <div className="flex-1 basis-[420px] min-w-0 space-y-4">
+        <div className="w-full min-[840px]:w-auto min-[840px]:flex-[1_1_420px] min-w-0 space-y-4">
           {/* Current Account vs Proposed KYC Update Comparison */}
           {request.request_type === 'kyc_update' && request.current_account && (
             <Card className="p-5">

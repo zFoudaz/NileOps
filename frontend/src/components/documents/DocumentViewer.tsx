@@ -1,4 +1,5 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { ZoomIn, ZoomOut, RotateCw, Maximize2, RotateCcw, Image as ImageIcon, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -105,19 +106,19 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
     ? DOCUMENT_TYPE_LABELS[currentDoc.document_type] || currentDoc.document_type
     : 'المستند';
 
-  return (
+  const viewer = (
     <div
       className={cn(
         'flex flex-col rounded-[14px] border border-[var(--line)] bg-[var(--card)] overflow-hidden',
-        isFullscreen && 'fixed inset-0 z-50 rounded-none border-0 bg-[#0a2827] text-white flex flex-col',
-        className
+        !isFullscreen && className,
+        isFullscreen && 'fixed inset-0 z-50 rounded-none border-0 bg-[#0a2827] text-white flex flex-col'
       )}
       dir="rtl"
     >
       {/* Toolbar */}
       <div
         className={cn(
-          'flex flex-wrap items-center justify-between gap-2 p-3 border-b select-none',
+          'shrink-0 flex flex-wrap items-center justify-between gap-2 p-3 border-b select-none',
           isFullscreen
             ? 'bg-[var(--teal2)] border-white/15 text-white'
             : 'bg-[var(--bg)]/70 border-[var(--line)] text-[var(--ink)]'
@@ -212,7 +213,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
         onMouseLeave={handleMouseUp}
         onWheel={handleWheel}
         className={cn(
-          'relative flex-1 min-h-[300px] max-h-[500px] bg-[var(--bg)]/60 flex items-center justify-center overflow-hidden select-none',
+          'relative flex-1 min-h-[220px] max-h-[500px] bg-[var(--bg)]/60 flex items-center justify-center overflow-hidden select-none',
           isFullscreen && 'max-h-none min-h-0 bg-[#0a2827] flex-1',
           zoom > 1 ? (isDragging ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-default'
         )}
@@ -258,7 +259,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
               }
               className={cn(
                 'max-w-full w-auto object-contain rounded-[10px] border border-[var(--line)] pointer-events-none',
-                isFullscreen ? 'max-h-[82vh]' : 'max-h-[440px]'
+                isFullscreen ? 'max-h-[82vh]' : 'max-h-[clamp(200px,calc(100vh_-_22rem),440px)]'
               )}
             />
           </div>
@@ -269,7 +270,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
       {docList.length > 1 && (
         <div
           className={cn(
-            'p-3 border-t overflow-x-auto',
+            'shrink-0 p-3 border-t overflow-x-auto',
             isFullscreen ? 'bg-[var(--teal2)] border-white/15' : 'bg-[var(--bg)]/50 border-[var(--line)]'
           )}
         >
@@ -319,6 +320,8 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
       )}
     </div>
   );
+
+  return isFullscreen ? createPortal(viewer, document.body) : viewer;
 };
 
 export default DocumentViewer;
