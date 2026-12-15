@@ -16,9 +16,11 @@ import {
   TableCell,
 } from '@/components/ui/table';
 import { DocumentViewer } from '@/components/documents/DocumentViewer';
+import { DocumentVerificationCard } from '@/components/requests/DocumentVerificationCard';
 import { ValidationBadge } from '@/components/requests/ValidationBadge';
 import { useRequests } from '@/hooks/useRequests';
 import { useToast } from '@/hooks/useToast';
+import api from '@/lib/api';
 import type { BankRequest, RequestStatus } from '@/types';
 import {
   getSubTypeInfo,
@@ -208,6 +210,35 @@ export const EmployeeRequestDetailPage: React.FC = () => {
       }
     };
   }, [id, requestStatus, acquireReviewLock, releaseReviewLock, getEmployeeRequestDetail]);
+
+  const isPendingReview = request?.status === 'pending_review';
+  const isVerificationInProgress = Boolean(
+    request?.document_verifications?.some(
+      (dv) => dv.status === 'pending' || dv.status === 'running'
+    )
+  );
+
+  useEffect(() => {
+    if (!id || !isPendingReview || !isVerificationInProgress) return;
+    let cancelled = false;
+    const pollTimer = setInterval(() => {
+      void api
+        .get<BankRequest>(`/employee/requests/${id}`)
+        .then((resp) => {
+          if (!cancelled && resp.data) {
+            setRequest(resp.data);
+          }
+        })
+        .catch(() => {
+          // Next poll tick or manual reload will recover
+        });
+    }, 3000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(pollTimer);
+    };
+  }, [id, isPendingReview, isVerificationInProgress]);
 
   const decodedNationalId = useMemo(() => {
     if (!request?.documents) return null;
@@ -425,7 +456,6 @@ export const EmployeeRequestDetailPage: React.FC = () => {
   const statusLabel = STATUS_LABELS[request.status as RequestStatus] || request.status;
   const badgeMeta = getStatusBadgeMeta(request.status as RequestStatus);
 
-  const isPendingReview = request.status === 'pending_review';
   const isLockedByOther = Boolean(isPendingReview && request.review_lock && !request.review_lock.is_mine);
   const isLockedByMe = Boolean(isPendingReview && request.review_lock?.is_mine);
   const isDecided = request.status === 'approved' || request.status === 'rejected' || !!request.verified_by;
@@ -674,6 +704,14 @@ export const EmployeeRequestDetailPage: React.FC = () => {
             )}
           </Card>
 
+          {/* AI Document Verification Results (Income & Guarantee) */}
+          {request.document_verifications && request.document_verifications.length > 0 && (
+            <DocumentVerificationCard
+              verifications={request.document_verifications}
+              onSelectDocument={setSelectedDocId}
+            />
+          )}
+
           {/* Validation Checks */}
           <Card className="p-5">
             <b className="block text-[15px] mb-2">نتائج الفحص</b>
@@ -687,6 +725,18 @@ export const EmployeeRequestDetailPage: React.FC = () => {
           </Card>
         </div>
       </div>
+
+      {/* Verification In Progress Banner */}
+      {isPendingReview && isVerificationInProgress && (
+        <Alert variant="default">
+          <AlertDescription className="flex items-center gap-2 font-medium">
+            <Loader2 className="h-4 w-4 animate-spin shrink-0" aria-hidden="true" />
+            <span>
+              جاري الفحص الذكي للمستندات — يرجى الانتظار حتى اكتمال التحقق قبل اتخاذ القرار.
+            </span>
+          </AlertDescription>
+        </Alert>
+      )}
 
       {/* Sticky Decision Bar */}
       {isPendingReview && (
@@ -713,14 +763,14 @@ export const EmployeeRequestDetailPage: React.FC = () => {
                 setRejectionReason('');
                 setIsRejectOpen(true);
               }}
-              disabled={isSubmitting || isLockedByOther}
+              disabled={isSubmitting || isLockedByOther || isVerificationInProgress}
             >
               رفض الطلب
             </Button>
             <Button
               type="button"
               onClick={() => setIsApproveOpen(true)}
-              disabled={isSubmitting || isLockedByOther}
+              disabled={isSubmitting || isLockedByOther || isVerificationInProgress}
             >
               الموافقة على الطلب
             </Button>

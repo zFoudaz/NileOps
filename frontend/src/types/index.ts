@@ -99,6 +99,34 @@ export interface ReviewLock {
   is_mine: boolean;
 }
 
+export interface VerificationCheckItem {
+  layer: string;
+  name: string;
+  status: 'pass' | 'fail' | 'warn' | 'skipped' | string;
+  reason: string;
+  evidence?: Record<string, unknown> | null;
+}
+
+export interface DocumentVerification {
+  id: string;
+  document_id: string;
+  request_id: string;
+  document_type: DocumentType;
+  status: 'pending' | 'running' | 'completed' | 'failed' | string;
+  verdict?: 'accepted' | 'rejected' | null;
+  detected_subtype?: string | null;
+  summary_ar?: string | null;
+  extracted_fields?: Record<string, unknown> | null;
+  checks: VerificationCheckItem[];
+  warnings: string[];
+  out_of_band_checklist: string[];
+  tools_used: string[];
+  model_name?: string | null;
+  error_message?: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
 export interface BankRequest {
   id: string;
   customer_id: string;
@@ -113,6 +141,7 @@ export interface BankRequest {
   updated_at: string;
   documents: Document[];
   validation_results: ValidationResult[];
+  document_verifications?: DocumentVerification[];
   required_documents: DocumentType[];
   customer?: User | null;
   verifier?: User | null;

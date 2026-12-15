@@ -264,3 +264,43 @@ export const FIELD_LABELS: Record<string, string> = {
   father_national_id: 'الرقم القومي للأب',
   income_amount: 'قيمة الدخل الشهري',
 };
+
+export const VERIFICATION_SUBTYPE_LABELS: Record<string, string> = {
+  hr_salary_letter: 'خطاب موارد بشرية / مفردات مرتب',
+  payslip: 'بيان راتب شهري',
+  bank_statement: 'كشف حساب بنكي',
+  commercial_register: 'سجل تجاري',
+  tax_card: 'بطاقة ضريبية',
+  pension_statement: 'بيان معاش',
+  cd_pledge: 'شهادة ادخار / وديعة ضامنة',
+  salary_transfer_undertaking: 'تعهد تحويل راتب',
+  bank_guarantee: 'خطاب ضمان بنكي',
+  unknown: 'مستند غير محدد',
+};
+
+export const VERIFICATION_LAYER_LABELS: Record<string, string> = {
+  visual: 'الفحص البصري والشكلي',
+  forensics: 'جودة وبيانات الصورة',
+  dates: 'التواريخ والحداثة والصلاحية',
+  math_policy: 'الحسابات والسياسة الائتمانية',
+  cross_doc: 'المطابقة مع مستندات العميل',
+};
+
+export const VERIFICATION_FIELD_LABELS: Record<string, string> = {
+  holder_name: 'اسم صاحب المستند',
+  national_id: 'الرقم القومي',
+  employer_name: 'جهة العمل / الجهة المصدرة',
+  job_title: 'المسمى الوظيفي',
+  issue_date: 'تاريخ الإصدار',
+  hire_date: 'تاريخ التعيين',
+  expiry_date: 'تاريخ الانتهاء',
+  maturity_date: 'تاريخ الاستحقاق',
+  basic_salary: 'الراتب الأساسي',
+  allowances: 'البدلات والحوافز',
+  gross_salary: 'إجمالي الدخل',
+  deductions: 'الاستقطاعات',
+  net_salary: 'صافي الراتب',
+  average_monthly_salary_deposit: 'متوسط إيداع الراتب',
+  certificate_number: 'رقم الشهادة / المرجع',
+  guarantee_amount: 'قيمة الضمان',
+};
