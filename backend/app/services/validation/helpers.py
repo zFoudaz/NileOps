@@ -1,4 +1,5 @@
 from datetime import date, datetime
+import re
 from typing import TYPE_CHECKING, Any, Optional
 from uuid import UUID
 
@@ -10,11 +11,23 @@ if TYPE_CHECKING:
     from app.models.request import Request
 
 ARABIC_INDIC_TO_ASCII = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
+_ARABIC_DIACRITICS_RE = re.compile(r"[\u064B-\u065F\u0670\u0640]")
+_WHITESPACE_RE = re.compile(r"\s+")
 
 
 def normalize_digits(value: str) -> str:
     """Convert Arabic-Indic digits to standard ASCII digits and strip whitespace."""
     return value.strip().translate(ARABIC_INDIC_TO_ASCII)
+
+
+def normalize_arabic(text: str) -> str:
+    """Normalize Arabic letters, diacritics, digits, casing, and whitespace for matching."""
+    if not text:
+        return ""
+    cleaned = _ARABIC_DIACRITICS_RE.sub("", str(text)).translate(ARABIC_INDIC_TO_ASCII).lower()
+    cleaned = re.sub(r"[أإآ]", "ا", cleaned)
+    cleaned = cleaned.replace("ى", "ي").replace("ة", "ه")
+    return _WHITESPACE_RE.sub(" ", cleaned).strip()
 
 
 def parse_date(date_val: Any) -> Optional[date]:

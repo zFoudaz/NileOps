@@ -20,6 +20,11 @@ class Settings(BaseSettings):
     CHAT_PROVIDER: str = "ollama"
     CHAT_MODEL: str = "qwen3.5:4b"
     CHAT_BASE_URL: str = ""
+    VERIFIER_PROVIDER: str = ""
+    VERIFIER_MODEL: str = ""
+    VERIFIER_BASE_URL: str = ""
+    VERIFIER_MAX_ITERATIONS: int = 8
+    VERIFICATION_TIMEOUT_SECONDS: int = 300
     EMBEDDING_MODEL: str = "qwen3-embedding:0.6b"
     EMBEDDING_BASE_URL: str = ""
     KNOWLEDGE_BASE_DIR: str = "knowledge_base"

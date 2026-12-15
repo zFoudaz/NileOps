@@ -146,10 +146,15 @@ export const ExtractedDataForm: React.FC<ExtractedDataFormProps> = ({
   const fieldKeys = Object.keys(formValues);
 
   if (fieldKeys.length === 0) {
+    const isAgentVerifiedDoc =
+      docExtractedData.document_type === 'proof_of_income' ||
+      docExtractedData.document_type === 'guarantee_proof';
     return (
       <div className="py-6 text-center text-sm text-[var(--mut)]">
         {docExtractedData.ocr_required === false
-          ? 'هذا المستند للمراجعة البصرية فقط (بدون OCR).'
+          ? isAgentVerifiedDoc
+            ? 'سيتم فحص هذا المستند آلياً بواسطة البنك عند إرسال الطلب للمراجعة.'
+            : 'هذا المستند للمراجعة البصرية فقط (بدون OCR).'
           : 'لم يتم استخراج بيانات نصية من هذا المستند.'}
       </div>
     );

@@ -52,6 +52,7 @@ class CardIssuanceHandler(RequestTypeHandler):
     request_type = RequestType.CARD_ISSUANCE
     sub_types = {CardType.PREPAID.value, CardType.DEBIT.value, CardType.CREDIT.value}
     ocr_documents = CARD_OCR_DOCUMENTS
+    agent_verified_documents = {DocumentType.PROOF_OF_INCOME, DocumentType.GUARANTEE_PROOF}
     auto_reject_rules = {"id_expiry", "bank_account_check"}
     non_editable_fields = {"expiry_date"}
 

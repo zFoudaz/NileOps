@@ -50,6 +50,11 @@ class Request(Base):
     verifier = relationship("User", foreign_keys=[verified_by], back_populates="verified_requests")
     documents = relationship("Document", back_populates="request", cascade="all, delete-orphan")
     validation_results = relationship("ValidationResult", back_populates="request", cascade="all, delete-orphan")
+    document_verifications = relationship(
+        "DocumentVerification",
+        back_populates="request",
+        cascade="all, delete-orphan",
+    )
 
     @property
     def required_documents(self):

@@ -10,6 +10,7 @@ import { useRequests } from '@/hooks/useRequests';
 import { useAuth } from '@/hooks/useAuth';
 import { useToast } from '@/hooks/useToast';
 import { getSubTypeInfo } from '@/lib/constants';
+import api from '@/lib/api';
 import type { BankAccount, BankRequest } from '@/types';
 
 export const DashboardPage: React.FC = () => {
@@ -49,6 +50,30 @@ export const DashboardPage: React.FC = () => {
       ignore = true;
     };
   }, [getMyRequests, getMyAccounts]);
+
+  const hasProcessingRequest = requests.some((r) => r.status === 'processing');
+
+  useEffect(() => {
+    if (!hasProcessingRequest) return;
+    let cancelled = false;
+    const pollTimer = setInterval(() => {
+      void api
+        .get<BankRequest[]>('/requests')
+        .then((resp) => {
+          if (!cancelled && Array.isArray(resp.data)) {
+            setRequests(resp.data);
+          }
+        })
+        .catch(() => {
+          // Ignore transient poll errors
+        });
+    }, 3000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(pollTimer);
+    };
+  }, [hasProcessingRequest]);
 
   const handleConfirmDelete = async () => {
     if (!requestToDelete) return;

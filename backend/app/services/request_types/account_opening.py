@@ -64,6 +64,7 @@ class AccountOpeningHandler(RequestTypeHandler):
     request_type = RequestType.ACCOUNT_OPENING
     sub_types = {AccountType.INDIVIDUAL.value, AccountType.YOUTH.value, AccountType.MINOR.value}
     ocr_documents = OCR_DOCUMENTS
+    agent_verified_documents = {DocumentType.PROOF_OF_INCOME}
     auto_reject_rules = {"id_expiry", "age_check"}
     non_editable_fields = {"expiry_date"}
 

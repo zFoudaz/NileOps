@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from app.models.enums import AutoDecision, DocumentType, RequestStatus, RequestType
 from app.schemas.bank_account import BankAccountResponse
 from app.schemas.document import DocumentResponse
+from app.schemas.document_verification import DocumentVerificationResponse
 from app.schemas.user import UserResponse
 from app.schemas.validation_result import ValidationResultResponse
 
@@ -126,6 +127,7 @@ class EmployeeRequestResponse(BaseModel):
     verifier_name: Optional[str] = None
     documents: List[DocumentResponse] = Field(default_factory=list)
     validation_results: List[ValidationResultResponse] = Field(default_factory=list)
+    document_verifications: List[DocumentVerificationResponse] = Field(default_factory=list)
     required_documents: List[DocumentType] = Field(default_factory=list)
     current_account: Optional[BankAccountResponse] = None
     review_lock: Optional[ReviewLockResponse] = None

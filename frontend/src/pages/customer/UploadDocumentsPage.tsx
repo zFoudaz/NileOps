@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useRef, useCallback } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import { Loader2 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -24,62 +24,21 @@ export const UploadDocumentsPage: React.FC = () => {
 
   const [request, setRequest] = useState<BankRequest | null>(null);
   const [initialLoading, setInitialLoading] = useState<boolean>(true);
-  const [isProcessing, setIsProcessing] = useState<boolean>(false);
+  const [startingProcess, setStartingProcess] = useState<boolean>(false);
   const [processError, setProcessError] = useState<string | null>(null);
-  const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
-
-  const startPolling = useCallback(
-    (reqId: string) => {
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-
-      let attempts = 0;
-      const maxAttempts = 40;
-
-      pollTimerRef.current = setInterval(async () => {
-        attempts++;
-        try {
-          const latest = await getRequest(reqId);
-          setRequest(latest);
-
-          if (latest.status !== 'processing') {
-            if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-            setIsProcessing(false);
-            toast({
-              variant: 'success',
-              title: 'تم الانتهاء من الفحص الآلي',
-            });
-            navigate(`/requests/${reqId}/review`);
-          } else if (attempts >= maxAttempts) {
-            if (pollTimerRef.current) clearInterval(pollTimerRef.current);
-            setIsProcessing(false);
-            setProcessError(
-              'استغرقت المعالجة وقتاً أطول من المتوقع. يمكنك تحديث الصفحة أو متابعة حالة الطلب.'
-            );
-          }
-        } catch {
-          // Continue polling
-        }
-      }, 2000);
-    },
-    [getRequest, navigate, toast]
-  );
 
   const fetchRequestDetails = useCallback(async () => {
     if (!id) return;
     try {
       const data = await getRequest(id);
       setRequest(data);
-      if (data.status === 'processing') {
-        setIsProcessing(true);
-        startPolling(id);
-      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'فشل في تحميل تفاصيل الطلب';
       toast({ variant: 'destructive', title: 'خطأ', description: msg });
     } finally {
       setInitialLoading(false);
     }
-  }, [id, getRequest, startPolling, toast]);
+  }, [id, getRequest, toast]);
 
   useEffect(() => {
     let ignore = false;
@@ -89,10 +48,6 @@ export const UploadDocumentsPage: React.FC = () => {
         const data = await getRequest(id);
         if (!ignore) {
           setRequest(data);
-          if (data.status === 'processing') {
-            setIsProcessing(true);
-            startPolling(id);
-          }
         }
       } catch (err: unknown) {
         if (!ignore) {
@@ -106,9 +61,8 @@ export const UploadDocumentsPage: React.FC = () => {
     void run();
     return () => {
       ignore = true;
-      if (pollTimerRef.current) clearInterval(pollTimerRef.current);
     };
-  }, [id, getRequest, startPolling, toast]);
+  }, [id, getRequest, toast]);
 
   const handleUploadForType = async (docType: DocumentType, file: File) => {
     if (!id) return;
@@ -129,17 +83,18 @@ export const UploadDocumentsPage: React.FC = () => {
   const handleStartProcessing = async () => {
     if (!id) return;
     setProcessError(null);
-    setIsProcessing(true);
+    setStartingProcess(true);
 
     try {
       await processDocuments(id);
       toast({
         variant: 'default',
-        title: 'جاري فحص المستندات بالذكاء الاصطناعي...',
+        title: 'بدأ الفحص الآلي في الخلفية',
+        description: 'يمكنك متابعة حالة الطلب أو تصفح المنصة بحرية حتى اكتمال القراءة.',
       });
-      startPolling(id);
+      navigate(`/requests/${id}`);
     } catch (err: unknown) {
-      setIsProcessing(false);
+      setStartingProcess(false);
       const msg = err instanceof Error ? err.message : 'فشل في بدء معالجة المستندات';
       setProcessError(msg);
       toast({ variant: 'destructive', title: 'فشلت المعالجة', description: msg });
@@ -196,6 +151,23 @@ export const UploadDocumentsPage: React.FC = () => {
         </p>
       </div>
 
+      {/* Non-blocking Background Processing Banner if revisited during processing */}
+      {request.status === 'processing' && (
+        <Alert variant="default">
+          <AlertDescription className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <span className="inline-flex items-center gap-2">
+              <Loader2 className="h-4 w-4 animate-spin shrink-0" aria-hidden="true" />
+              <span>جاري فحص وقراءة مستنداتك في الخلفية. يمكنك متابعة التقدم من صفحة حالة الطلب.</span>
+            </span>
+            <Link to={`/requests/${request.id}`}>
+              <Button type="button" variant="outline" size="sm">
+                متابعة حالة الطلب
+              </Button>
+            </Link>
+          </AlertDescription>
+        </Alert>
+      )}
+
       {/* Progress Summary */}
       <Card className="p-5">
         <div className="flex items-center justify-between gap-3 flex-wrap mb-3">
@@ -227,7 +199,7 @@ export const UploadDocumentsPage: React.FC = () => {
             description={DOCUMENT_TYPE_DESCRIPTIONS[docType]}
             existingDoc={uploadedDocsMap.get(docType)}
             onUpload={(file) => handleUploadForType(docType, file)}
-            disabled={isProcessing || request.status === 'processing'}
+            disabled={startingProcess || request.status === 'processing'}
           />
         ))}
       </div>
@@ -259,26 +231,13 @@ export const UploadDocumentsPage: React.FC = () => {
             type="button"
             variant="gold"
             onClick={handleStartProcessing}
-            disabled={!isAllUploaded || isProcessing || apiLoading}
-            isLoading={isProcessing}
+            disabled={!isAllUploaded || startingProcess || request.status === 'processing' || apiLoading}
+            isLoading={startingProcess}
           >
             معالجة المستندات
           </Button>
         </div>
       </div>
-
-      {/* Processing Modal */}
-      {isProcessing && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-[#0a2827]/55 p-4">
-          <Card className="max-w-[420px] w-full p-6 text-center space-y-3">
-            <Loader2 className="h-9 w-9 animate-spin text-[var(--teal)] mx-auto" />
-            <h3 className="text-lg font-bold m-0">جاري فحص ومعالجة المستندات</h3>
-            <p className="text-[14px] text-[var(--mut)] leading-relaxed m-0">
-              يقرأ الذكاء الاصطناعي بيانات المستندات ويتحقق من الشروط البنكية. يرجى الانتظار لحظات...
-            </p>
-          </Card>
-        </div>
-      )}
     </div>
   );
 };

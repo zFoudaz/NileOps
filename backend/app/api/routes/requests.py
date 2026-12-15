@@ -2,7 +2,7 @@ import shutil
 import uuid
 from pathlib import Path
 from typing import List
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_db, require_role
@@ -21,8 +21,17 @@ from app.schemas.request import (
     RequestResponse,
 )
 from app.schemas.validation_result import ValidationResultResponse
-from app.services.ocr.extractor import is_processing_stale
+from app.services.ocr.extractor import is_processing_stale, recover_if_processing_stale
 from app.services.request_types import get_handler
+from app.services.validation.business_rules import (
+    compute_auto_decision,
+    compute_customer_visible_auto_decision,
+)
+from app.services.validation.cross_validator import validate_request
+from app.services.verification.service import (
+    enqueue_request_verifications,
+    verify_request_documents,
+)
 
 router = APIRouter()
 
@@ -65,6 +74,12 @@ def create_request(
     return new_request
 
 
+def _to_customer_request_response(req: Request) -> RequestResponse:
+    return RequestResponse.model_validate(req).model_copy(
+        update={"auto_decision": compute_customer_visible_auto_decision(req)}
+    )
+
+
 @router.get(
     "",
     response_model=List[RequestResponse],
@@ -79,13 +94,15 @@ def create_request(
 def list_my_requests(
     current_user: User = Depends(require_role(UserRole.CUSTOMER)),
     db: Session = Depends(get_db),
-) -> List[Request]:
-    return (
+) -> List[RequestResponse]:
+    rows = (
         db.query(Request)
         .filter(Request.customer_id == current_user.id)
         .order_by(Request.created_at.desc())
         .all()
     )
+    recover_if_processing_stale(rows, db)
+    return [_to_customer_request_response(r) for r in rows]
 
 
 @router.get(
@@ -103,7 +120,7 @@ def get_request_detail(
     id: uuid.UUID,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-) -> Request:
+) -> RequestResponse:
     req = db.query(Request).filter(Request.id == id).first()
     if not req:
         raise HTTPException(
@@ -123,7 +140,8 @@ def get_request_detail(
             detail="Request not found",
         )
 
-    return req
+    recover_if_processing_stale(req, db)
+    return _to_customer_request_response(req)
 
 
 @router.get(
@@ -161,6 +179,7 @@ def get_extracted_data(
             detail="Request not found",
         )
 
+    recover_if_processing_stale(req, db)
     handler = get_handler(req.request_type)
     non_editable = {f.lower() for f in handler.non_editable_fields}
 
@@ -205,7 +224,7 @@ def get_extracted_data(
     return ExtractedDataResponse(
         request_id=req.id,
         status=req.status,
-        auto_decision=req.auto_decision,
+        auto_decision=compute_customer_visible_auto_decision(req),
         documents=doc_responses,
         validation_results=val_responses,
     )
@@ -278,9 +297,10 @@ def submit_corrections(
 )
 def submit_request_for_review(
     id: uuid.UUID,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(require_role(UserRole.CUSTOMER)),
     db: Session = Depends(get_db),
-) -> Request:
+) -> RequestResponse:
     req = db.query(Request).filter(Request.id == id).first()
     if not req or req.customer_id != current_user.id:
         raise HTTPException(
@@ -295,9 +315,25 @@ def submit_request_for_review(
         )
 
     req.status = RequestStatus.PENDING_REVIEW
+    if req.documents:
+        validate_request(req.id, db)
+
+    pending_verifications = enqueue_request_verifications(req, db)
+    if req.validation_results or pending_verifications:
+        req.auto_decision = compute_auto_decision(
+            list(req.validation_results or []),
+            request_type=req.request_type,
+            document_verifications=pending_verifications,
+            sub_type=req.sub_type,
+        )
+
     db.commit()
     db.refresh(req)
-    return req
+
+    if pending_verifications:
+        background_tasks.add_task(verify_request_documents, req.id)
+
+    return _to_customer_request_response(req)
 
 
 @router.delete(

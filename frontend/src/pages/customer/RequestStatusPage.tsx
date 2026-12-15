@@ -16,7 +16,7 @@ import {
   DOCUMENT_TYPE_LABELS,
   REQUEST_TYPE_LABELS,
 } from '@/lib/constants';
-import { resolveImageUrl } from '@/lib/api';
+import api, { resolveImageUrl } from '@/lib/api';
 
 interface TimelineStep {
   step: number;
@@ -83,6 +83,42 @@ export const RequestStatusPage: React.FC = () => {
       ignore = true;
     };
   }, [id, getRequest, toast]);
+
+  const isProcessing = request?.status === 'processing';
+
+  useEffect(() => {
+    if (!id || !isProcessing) return;
+    let cancelled = false;
+    const pollTimer = setInterval(() => {
+      void api
+        .get<BankRequest>(`/requests/${id}`)
+        .then((resp) => {
+          if (cancelled || !resp.data) return;
+          setRequest(resp.data);
+          if (resp.data.status === 'pending_correction') {
+            toast({
+              variant: 'success',
+              title: 'تم الانتهاء من الفحص الآلي',
+              description: 'بياناتك جاهزة الآن للمراجعة.',
+            });
+          } else if (resp.data.status === 'pending_upload') {
+            toast({
+              variant: 'warning',
+              title: 'تعذر إكمال الفحص الآلي',
+              description: 'يرجى إعادة المحاولة من صفحة رفع المستندات.',
+            });
+          }
+        })
+        .catch(() => {
+          // Next poll tick or manual refresh will recover
+        });
+    }, 3000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(pollTimer);
+    };
+  }, [id, isProcessing, toast]);
 
   const handleDelete = async () => {
     if (!request) return;
@@ -222,6 +258,19 @@ export const RequestStatusPage: React.FC = () => {
             {request.rejection_reason && (
               <div className="mt-1">سبب الرفض: {request.rejection_reason}</div>
             )}
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {request.status === 'processing' && (
+        <Alert variant="default">
+          <AlertDescription className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <span className="inline-flex items-center gap-2 font-medium">
+              <Loader2 className="h-4 w-4 animate-spin shrink-0" aria-hidden="true" />
+              <span>
+                جاري قراءة وفحص مستنداتك في الخلفية. يمكنك تصفح المنصة بحرية أو الانتظار هنا ليتم فتح مراجعة البيانات تلقائياً فور الانتهاء.
+              </span>
+            </span>
           </AlertDescription>
         </Alert>
       )}

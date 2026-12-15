@@ -12,6 +12,7 @@ from app.models.request import Request
 from app.models.user import User
 from app.schemas.bank_account import BankAccountResponse
 from app.schemas.document import DocumentResponse
+from app.schemas.document_verification import DocumentVerificationResponse
 from app.schemas.request import EmployeeRequestResponse, ReviewLockResponse, VerifyRequest
 from app.schemas.user import UserResponse
 from app.schemas.validation_result import ValidationResultResponse
@@ -27,6 +28,7 @@ from app.services.locks import (
 from app.services.redis_client import get_redis_client
 from app.services.request_types import get_handler
 from app.services.validation.helpers import get_doc_data, normalize_digits
+from app.services.verification.service import mark_stale_verifications_failed
 
 router = APIRouter(dependencies=[Depends(require_role(UserRole.EMPLOYEE))])
 
@@ -87,6 +89,48 @@ def _to_employee_response(
         for vr in req.validation_results
     ]
 
+    doc_type_order = {
+        DocumentType.PROOF_OF_INCOME.value: 0,
+        DocumentType.GUARANTEE_PROOF.value: 1,
+    }
+    doc_verifications = []
+    for dv in sorted(
+        list(req.document_verifications or []),
+        key=lambda item: doc_type_order.get(
+            (
+                item.document.document_type.value.lower()
+                if item.document and hasattr(item.document.document_type, "value")
+                else str(item.document.document_type).lower()
+            )
+            if item.document
+            else "",
+            99,
+        ),
+    ):
+        if dv.document is None:
+            continue
+        doc_verifications.append(
+            DocumentVerificationResponse(
+                id=dv.id,
+                document_id=dv.document_id,
+                request_id=dv.request_id,
+                document_type=dv.document.document_type,
+                status=dv.status,
+                verdict=dv.verdict,
+                detected_subtype=dv.detected_subtype,
+                summary_ar=dv.summary_ar,
+                extracted_fields=dv.extracted_fields,
+                checks=list(dv.checks or []),
+                warnings=list(dv.warnings or []),
+                out_of_band_checklist=list(dv.out_of_band_checklist or []),
+                tools_used=list(dv.tools_used or []),
+                model_name=dv.model_name,
+                error_message=dv.error_message,
+                created_at=dv.created_at,
+                updated_at=dv.updated_at,
+            )
+        )
+
     current_account_dto: Optional[BankAccountResponse] = None
     req_type_val = (
         req.request_type.value.lower()
@@ -146,6 +190,7 @@ def _to_employee_response(
         verifier_name=req.verifier.name if req.verifier else None,
         documents=docs,
         validation_results=val_results,
+        document_verifications=doc_verifications,
         required_documents=req.required_documents,
         current_account=current_account_dto,
         review_lock=_to_lock_response(review_lock, current_user_id),
@@ -225,6 +270,7 @@ def get_request_detail(
             detail="Request not found",
         )
 
+    mark_stale_verifications_failed(list(req.document_verifications or []), db)
     lock = get_review_lock(redis_client, req.id)
     return _to_employee_response(req, review_lock=lock, current_user_id=current_user.id)
 
@@ -375,6 +421,13 @@ def verify_request(
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
                 detail=_format_already_verified_detail(req),
+            )
+
+        mark_stale_verifications_failed(list(req.document_verifications or []), db)
+        if any(dv.status in ("pending", "running") for dv in (req.document_verifications or [])):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="AI document verification is still in progress. Please wait until verification completes.",
             )
 
         clean_decision = verify_in.decision.strip().lower()

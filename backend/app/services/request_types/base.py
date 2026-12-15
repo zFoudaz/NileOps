@@ -1,5 +1,5 @@
 from abc import ABC, abstractmethod
-from typing import TYPE_CHECKING, List, Optional, Set, Union
+from typing import TYPE_CHECKING, Any, List, Optional, Set, Union
 
 from app.models.enums import AutoDecision, DocumentType, RequestType
 
@@ -25,6 +25,7 @@ class RequestTypeHandler(ABC):
     request_type: RequestType
     sub_types: Set[str] = set()
     ocr_documents: Set[DocumentType] = set()
+    agent_verified_documents: Set[DocumentType] = set()
     auto_reject_rules: Set[str] = set()
     non_editable_fields: Set[str] = {"expiry_date"}
 
@@ -46,6 +47,29 @@ class RequestTypeHandler(ABC):
             except ValueError:
                 return False
         return document_type in self.ocr_documents
+
+    def requires_agent_verification(self, document_type: Union[DocumentType, str]) -> bool:
+        """Return whether a document type requires VLM verification agent processing."""
+        if isinstance(document_type, str):
+            try:
+                document_type = DocumentType(document_type.strip().lower())
+            except ValueError:
+                return False
+        return document_type in self.agent_verified_documents
+
+    def get_agent_verified_documents_for_sub_type(self, sub_type: str) -> List[DocumentType]:
+        """Return required documents for sub_type that must pass agent verification."""
+        if not self.agent_verified_documents:
+            return []
+        return [
+            dt
+            for dt in self.get_required_documents(sub_type)
+            if dt in self.agent_verified_documents
+        ]
+
+    def has_agent_verified_documents(self, sub_type: str) -> bool:
+        """Return True when sub_type requires at least one agent-verified document."""
+        return bool(self.get_agent_verified_documents_for_sub_type(sub_type))
 
     @abstractmethod
     def validate(
@@ -79,16 +103,50 @@ class RequestTypeHandler(ABC):
     def compute_auto_decision(
         self,
         validations: List["ValidationResult"],
+        document_verifications: Optional[List[Any]] = None,
+        sub_type: Optional[str] = None,
     ) -> Optional[AutoDecision]:
-        """Compute automated decision based on validation results and auto_reject_rules."""
-        if not validations:
+        """Compute automated decision from standard validations and AI document verifications."""
+        if not validations and not document_verifications:
             return None
 
         for validation in validations:
             if validation.rule_name in self.auto_reject_rules and not validation.passed:
                 return AutoDecision.AUTO_REJECTED
 
-        if all(validation.passed for validation in validations):
+        if document_verifications:
+            for dv in document_verifications:
+                verdict = (getattr(dv, "verdict", None) or "").strip().lower()
+                if verdict == "rejected":
+                    return AutoDecision.AUTO_REJECTED
+            for dv in document_verifications:
+                dv_status = (getattr(dv, "status", None) or "").strip().lower()
+                if dv_status != "completed":
+                    return None
+
+        if sub_type and self.has_agent_verified_documents(sub_type):
+            required_agent_docs = self.get_agent_verified_documents_for_sub_type(sub_type)
+            if not document_verifications:
+                return None
+
+            dv_by_type: dict[str, Any] = {}
+            for dv in document_verifications:
+                doc_obj = getattr(dv, "document", None)
+                raw_type = getattr(doc_obj, "document_type", None) or getattr(dv, "document_type", None)
+                if raw_type is not None:
+                    type_key = raw_type.value.lower() if hasattr(raw_type, "value") else str(raw_type).lower()
+                    dv_by_type[type_key] = dv
+
+            for req_dt in required_agent_docs:
+                matched_dv = dv_by_type.get(req_dt.value.lower())
+                if matched_dv is None:
+                    return None
+                dv_status = (getattr(matched_dv, "status", None) or "").strip().lower()
+                dv_verdict = (getattr(matched_dv, "verdict", None) or "").strip().lower()
+                if dv_status != "completed" or dv_verdict != "accepted":
+                    return None
+
+        if validations and all(validation.passed for validation in validations):
             return AutoDecision.AUTO_APPROVED
 
         return None

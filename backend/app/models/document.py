@@ -31,3 +31,9 @@ class Document(Base):
     )
 
     request = relationship("Request", back_populates="documents")
+    verification = relationship(
+        "DocumentVerification",
+        back_populates="document",
+        uselist=False,
+        cascade="all, delete-orphan",
+    )
