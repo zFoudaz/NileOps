@@ -1,6 +1,6 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
-import { Loader2 } from 'lucide-react';
+import { Loader2, Lock } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -42,16 +42,40 @@ function getStatusBadgeMeta(status: RequestStatus): {
 
 const LTR_FIELDS = new Set(['national_id', 'father_national_id', 'child_national_id', 'expiry_date', 'date_of_birth', 'dob']);
 
+function formatConflictMessage(fresh: BankRequest, fallback?: string): string {
+  const verifierName = fresh.verifier_name || fresh.verifier?.name || 'موظف آخر';
+  if (fresh.status === 'approved') {
+    return `تمت الموافقة على هذا الطلب بالفعل بواسطة ${verifierName}.`;
+  }
+  if (fresh.status === 'rejected') {
+    return `تم رفض هذا الطلب بالفعل بواسطة ${verifierName}.`;
+  }
+  if (fresh.review_lock && !fresh.review_lock.is_mine) {
+    return `هذا الطلب قيد المراجعة حالياً بواسطة ${fresh.review_lock.employee_name}.`;
+  }
+  if (fallback && fallback.trim()) {
+    return fallback;
+  }
+  return 'هذا الطلب قيد المعالجة حالياً بواسطة موظف آخر.';
+}
+
 export const EmployeeRequestDetailPage: React.FC = () => {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
-  const { getEmployeeRequestDetail, verifyRequest, isLoading } = useRequests();
+  const {
+    getEmployeeRequestDetail,
+    verifyRequest,
+    acquireReviewLock,
+    releaseReviewLock,
+    isLoading,
+  } = useRequests();
   const { toast } = useToast();
 
   const [request, setRequest] = useState<BankRequest | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [conflictWarning, setConflictWarning] = useState<string | null>(null);
   const [selectedDocId, setSelectedDocId] = useState<string>('');
+  const hasLockRef = useRef<boolean>(false);
 
   const [isApproveOpen, setIsApproveOpen] = useState<boolean>(false);
   const [isRejectOpen, setIsRejectOpen] = useState<boolean>(false);
@@ -99,6 +123,91 @@ export const EmployeeRequestDetailPage: React.FC = () => {
       ignore = true;
     };
   }, [id, getEmployeeRequestDetail]);
+
+  const requestStatus = request?.status;
+
+  useEffect(() => {
+    if (!id || requestStatus !== 'pending_review') return;
+
+    let cancelled = false;
+    const baseApiUrl = (import.meta.env.VITE_API_URL || 'http://localhost:8000/api').replace(/\/+$/, '');
+
+    const claimLock = async () => {
+      try {
+        const lock = await acquireReviewLock(id);
+        if (cancelled) {
+          void releaseReviewLock(id);
+          return;
+        }
+        hasLockRef.current = true;
+        setConflictWarning(null);
+        setRequest((prev) => (prev ? { ...prev, review_lock: lock } : prev));
+      } catch (err: unknown) {
+        if (cancelled) return;
+        hasLockRef.current = false;
+        const customErr = err as Error & { status?: number };
+        if (customErr.status === 409) {
+          try {
+            const fresh = await getEmployeeRequestDetail(id);
+            if (!cancelled) {
+              setRequest(fresh);
+              setConflictWarning(formatConflictMessage(fresh, customErr.message));
+            }
+          } catch {
+            if (!cancelled) {
+              setConflictWarning(customErr.message);
+            }
+          }
+        }
+      }
+    };
+
+    void claimLock();
+
+    const heartbeatTimer = setInterval(() => {
+      if (!hasLockRef.current) return;
+      void acquireReviewLock(id)
+        .then((lock) => {
+          if (!cancelled) {
+            setRequest((prev) => (prev ? { ...prev, review_lock: lock } : prev));
+          }
+        })
+        .catch((err: unknown) => {
+          const customErr = err as Error & { status?: number };
+          if (!cancelled && customErr.status === 409) {
+            hasLockRef.current = false;
+            void getEmployeeRequestDetail(id).then((fresh) => {
+              if (!cancelled) {
+                setRequest(fresh);
+                setConflictWarning(formatConflictMessage(fresh, customErr.message));
+              }
+            });
+          }
+        });
+    }, 60_000);
+
+    const handlePageHide = () => {
+      if (!hasLockRef.current) return;
+      const token = localStorage.getItem('token');
+      void fetch(`${baseApiUrl}/employee/requests/${id}/lock`, {
+        method: 'DELETE',
+        keepalive: true,
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+    };
+
+    window.addEventListener('pagehide', handlePageHide);
+
+    return () => {
+      cancelled = true;
+      clearInterval(heartbeatTimer);
+      window.removeEventListener('pagehide', handlePageHide);
+      if (hasLockRef.current) {
+        hasLockRef.current = false;
+        void releaseReviewLock(id);
+      }
+    };
+  }, [id, requestStatus, acquireReviewLock, releaseReviewLock, getEmployeeRequestDetail]);
 
   const decodedNationalId = useMemo(() => {
     if (!request?.documents) return null;
@@ -198,15 +307,22 @@ export const EmployeeRequestDetailPage: React.FC = () => {
         decision: 'approved',
         notes: verificationNotes.trim() || undefined,
       });
+      hasLockRef.current = false;
       setIsApproveOpen(false);
       toast({ variant: 'success', title: 'تمت الموافقة وسُجّل اسمك' });
       await fetchDetail();
     } catch (err: unknown) {
       const customErr = err as Error & { status?: number };
-      if (customErr.status === 409 || customErr.message.includes('already been verified')) {
-        setConflictWarning('تم البت في هذا الطلب مسبقاً بواسطة موظف آخر.');
+      if (customErr.status === 409 || customErr.message.includes('already been')) {
+        hasLockRef.current = false;
         setIsApproveOpen(false);
-        await fetchDetail();
+        try {
+          const fresh = await getEmployeeRequestDetail(id);
+          setRequest(fresh);
+          setConflictWarning(formatConflictMessage(fresh, customErr.message));
+        } catch {
+          setConflictWarning('تم البت في هذا الطلب مسبقاً أو قيد المراجعة بواسطة موظف آخر.');
+        }
       } else {
         toast({ variant: 'destructive', title: 'خطأ في اعتماد الطلب', description: customErr.message });
       }
@@ -225,20 +341,55 @@ export const EmployeeRequestDetailPage: React.FC = () => {
         reason: rejectionReason.trim(),
         notes: verificationNotes.trim() || undefined,
       });
+      hasLockRef.current = false;
       setIsRejectOpen(false);
       toast({ variant: 'success', title: 'تم رفض الطلب' });
       await fetchDetail();
     } catch (err: unknown) {
       const customErr = err as Error & { status?: number };
-      if (customErr.status === 409 || customErr.message.includes('already been verified')) {
-        setConflictWarning('تم البت في هذا الطلب مسبقاً بواسطة موظف آخر.');
+      if (customErr.status === 409 || customErr.message.includes('already been')) {
+        hasLockRef.current = false;
         setIsRejectOpen(false);
-        await fetchDetail();
+        try {
+          const fresh = await getEmployeeRequestDetail(id);
+          setRequest(fresh);
+          setConflictWarning(formatConflictMessage(fresh, customErr.message));
+        } catch {
+          setConflictWarning('تم البت في هذا الطلب مسبقاً أو قيد المراجعة بواسطة موظف آخر.');
+        }
       } else {
         toast({ variant: 'destructive', title: 'خطأ في رفض الطلب', description: customErr.message });
       }
     } finally {
       setIsSubmitting(false);
+    }
+  };
+
+  const handleRefreshLockStatus = async () => {
+    if (!id) return;
+    try {
+      const fresh = await getEmployeeRequestDetail(id);
+      setRequest(fresh);
+      if (fresh.status !== 'pending_review') {
+        setConflictWarning(formatConflictMessage(fresh));
+        return;
+      }
+      try {
+        const lock = await acquireReviewLock(id);
+        hasLockRef.current = true;
+        setConflictWarning(null);
+        setRequest((prev) => (prev ? { ...prev, review_lock: lock } : prev));
+      } catch (lockErr: unknown) {
+        const customErr = lockErr as Error & { status?: number };
+        if (customErr.status === 409) {
+          const updated = await getEmployeeRequestDetail(id);
+          setRequest(updated);
+          setConflictWarning(formatConflictMessage(updated, customErr.message));
+        }
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'فشل في تحديث حالة الطلب';
+      toast({ variant: 'destructive', title: 'خطأ', description: msg });
     }
   };
 
@@ -275,6 +426,8 @@ export const EmployeeRequestDetailPage: React.FC = () => {
   const badgeMeta = getStatusBadgeMeta(request.status as RequestStatus);
 
   const isPendingReview = request.status === 'pending_review';
+  const isLockedByOther = Boolean(isPendingReview && request.review_lock && !request.review_lock.is_mine);
+  const isLockedByMe = Boolean(isPendingReview && request.review_lock?.is_mine);
   const isDecided = request.status === 'approved' || request.status === 'rejected' || !!request.verified_by;
   const verifierName = request.verifier_name || request.verifier?.name || 'موظف البنك';
   const decidedLine =
@@ -314,14 +467,37 @@ export const EmployeeRequestDetailPage: React.FC = () => {
       {/* Conflict Warning */}
       {conflictWarning && (
         <Alert variant="warning">
-          <AlertDescription>! {conflictWarning}</AlertDescription>
+          <AlertDescription className="flex items-center justify-between gap-3 flex-wrap">
+            <span>! {conflictWarning}</span>
+            <Button type="button" variant="outline" size="sm" onClick={handleRefreshLockStatus}>
+              تحديث الحالة
+            </Button>
+          </AlertDescription>
+        </Alert>
+      )}
+
+      {/* Active Review Lock by Another Employee */}
+      {isLockedByOther && !conflictWarning && (
+        <Alert variant="warning">
+          <AlertDescription className="flex items-center justify-between gap-3 flex-wrap">
+            <span className="inline-flex items-center gap-1.5">
+              <Lock className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <span>
+                هذا الطلب قيد المراجعة حالياً بواسطة {request.review_lock?.employee_name}. لا يمكنك البت فيه حتى ينتهي من المراجعة.
+              </span>
+            </span>
+            <Button type="button" variant="outline" size="sm" onClick={handleRefreshLockStatus}>
+              تحديث الحالة
+            </Button>
+          </AlertDescription>
         </Alert>
       )}
 
       {/* Read-Only Decided Banner */}
       {isDecided && (
-        <Card role="status" className="p-4 border-[var(--teal)] text-[14px] font-medium">
-          🔒 للقراءة فقط — {decidedLine}
+        <Card role="status" className="p-4 border-[var(--teal)] text-[14px] font-medium flex items-center gap-2">
+          <Lock className="h-4 w-4 shrink-0 text-[var(--teal)]" aria-hidden="true" />
+          <span>للقراءة فقط — {decidedLine}</span>
         </Card>
       )}
 
@@ -458,7 +634,11 @@ export const EmployeeRequestDetailPage: React.FC = () => {
                                   className={hasCor ? 'bg-[var(--warn-bg)] font-semibold' : ''}
                                 >
                                   <span className={isLtr ? 'ltr' : ''}>{clientStr}</span>{' '}
-                                  {hasCor ? '≠ عُدّل' : isExpiry ? '🔒' : ''}
+                                  {hasCor ? (
+                                    '≠ عُدّل'
+                                  ) : isExpiry ? (
+                                    <Lock className="h-3.5 w-3.5 inline-block text-[var(--mut)] align-text-bottom" aria-hidden="true" />
+                                  ) : null}
                                 </TableCell>
                               </TableRow>
                             );
@@ -510,21 +690,41 @@ export const EmployeeRequestDetailPage: React.FC = () => {
 
       {/* Sticky Decision Bar */}
       {isPendingReview && (
-        <div className="sticky bottom-3 z-20 mt-5 rounded-[14px] border border-[var(--line)] bg-[var(--card)] px-4 py-3.5 flex items-center justify-end gap-3 flex-wrap shadow-[0_-6px_20px_rgba(20,48,47,0.12)]">
-          <Button
-            type="button"
-            variant="destructive"
-            onClick={() => {
-              setRejectionReason('');
-              setIsRejectOpen(true);
-            }}
-            disabled={isSubmitting}
-          >
-            رفض الطلب
-          </Button>
-          <Button type="button" onClick={() => setIsApproveOpen(true)} disabled={isSubmitting}>
-            الموافقة على الطلب
-          </Button>
+        <div className="sticky bottom-3 z-20 mt-5 rounded-[14px] border border-[var(--line)] bg-[var(--card)] px-4 py-3.5 flex items-center justify-between gap-3 flex-wrap shadow-[0_-6px_20px_rgba(20,48,47,0.12)]">
+          <div className="text-[13px] text-[var(--mut)]">
+            {isLockedByMe && (
+              <span className="inline-flex items-center gap-1.5">
+                <Lock className="h-3.5 w-3.5 shrink-0 text-[var(--teal)]" aria-hidden="true" />
+                <span>الطلب محجوز لمراجعتك</span>
+              </span>
+            )}
+            {isLockedByOther && (
+              <span className="inline-flex items-center gap-1.5 text-[var(--warn)] font-medium">
+                <Lock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span>محجوز بواسطة {request.review_lock?.employee_name}</span>
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-3 flex-wrap">
+            <Button
+              type="button"
+              variant="destructive"
+              onClick={() => {
+                setRejectionReason('');
+                setIsRejectOpen(true);
+              }}
+              disabled={isSubmitting || isLockedByOther}
+            >
+              رفض الطلب
+            </Button>
+            <Button
+              type="button"
+              onClick={() => setIsApproveOpen(true)}
+              disabled={isSubmitting || isLockedByOther}
+            >
+              الموافقة على الطلب
+            </Button>
+          </div>
         </div>
       )}
 

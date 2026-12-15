@@ -1,25 +1,65 @@
 import uuid
 from datetime import datetime, timezone
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+import redis
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_db, require_role
+from app.config import settings
 from app.models.enums import DocumentType, RequestStatus, RequestType, UserRole
 from app.models.request import Request
 from app.models.user import User
 from app.schemas.bank_account import BankAccountResponse
 from app.schemas.document import DocumentResponse
-from app.schemas.request import EmployeeRequestResponse, VerifyRequest
+from app.schemas.request import EmployeeRequestResponse, ReviewLockResponse, VerifyRequest
 from app.schemas.user import UserResponse
 from app.schemas.validation_result import ValidationResultResponse
+from app.services.locks import (
+    ReviewLockInfo,
+    acquire_or_refresh_review_lock,
+    acquire_verify_mutex,
+    get_review_lock,
+    get_review_locks_bulk,
+    release_review_lock,
+    release_verify_mutex,
+)
+from app.services.redis_client import get_redis_client
 from app.services.request_types import get_handler
 from app.services.validation.helpers import get_doc_data, normalize_digits
 
 router = APIRouter(dependencies=[Depends(require_role(UserRole.EMPLOYEE))])
 
 
-def _to_employee_response(req: Request) -> EmployeeRequestResponse:
+def _format_already_verified_detail(req: Request) -> str:
+    verifier_name = req.verifier.name if req.verifier and req.verifier.name else "another employee"
+    if req.status == RequestStatus.APPROVED:
+        return f"Request has already been approved by {verifier_name}"
+    if req.status == RequestStatus.REJECTED:
+        return f"Request has already been rejected by {verifier_name}"
+    return "Request has already been verified"
+
+
+def _to_lock_response(
+    lock: Optional[ReviewLockInfo],
+    current_user_id: Optional[uuid.UUID],
+) -> Optional[ReviewLockResponse]:
+    if lock is None:
+        return None
+    return ReviewLockResponse(
+        employee_id=uuid.UUID(lock.employee_id),
+        employee_name=lock.employee_name,
+        locked_at=lock.locked_at,
+        expires_in_seconds=lock.expires_in_seconds,
+        is_mine=bool(current_user_id and str(current_user_id) == str(lock.employee_id)),
+    )
+
+
+def _to_employee_response(
+    req: Request,
+    review_lock: Optional[ReviewLockInfo] = None,
+    current_user_id: Optional[uuid.UUID] = None,
+) -> EmployeeRequestResponse:
     customer_dto = UserResponse.model_validate(req.customer) if req.customer else None
     verifier_dto = UserResponse.model_validate(req.verifier) if req.verifier else None
 
@@ -108,6 +148,7 @@ def _to_employee_response(req: Request) -> EmployeeRequestResponse:
         validation_results=val_results,
         required_documents=req.required_documents,
         current_account=current_account_dto,
+        review_lock=_to_lock_response(review_lock, current_user_id),
     )
 
 
@@ -132,6 +173,7 @@ def list_requests(
     skip: Optional[int] = Query(default=None, ge=0, description="Offset override"),
     current_user: User = Depends(require_role(UserRole.EMPLOYEE)),
     db: Session = Depends(get_db),
+    redis_client: Optional[redis.Redis] = Depends(get_redis_client),
 ) -> List[EmployeeRequestResponse]:
     query = db.query(Request)
 
@@ -152,7 +194,11 @@ def list_requests(
     offset = skip if skip is not None else (page - 1) * limit
     requests = query.order_by(Request.created_at.desc()).offset(offset).limit(limit).all()
 
-    return [_to_employee_response(r) for r in requests]
+    locks_by_id = get_review_locks_bulk(redis_client, [r.id for r in requests])
+    return [
+        _to_employee_response(r, review_lock=locks_by_id.get(r.id), current_user_id=current_user.id)
+        for r in requests
+    ]
 
 
 @router.get(
@@ -170,6 +216,7 @@ def get_request_detail(
     id: uuid.UUID,
     current_user: User = Depends(require_role(UserRole.EMPLOYEE)),
     db: Session = Depends(get_db),
+    redis_client: Optional[redis.Redis] = Depends(get_redis_client),
 ) -> EmployeeRequestResponse:
     req = db.query(Request).filter(Request.id == id).first()
     if not req:
@@ -178,7 +225,96 @@ def get_request_detail(
             detail="Request not found",
         )
 
-    return _to_employee_response(req)
+    lock = get_review_lock(redis_client, req.id)
+    return _to_employee_response(req, review_lock=lock, current_user_id=current_user.id)
+
+
+@router.post(
+    "/requests/{id}/lock",
+    response_model=ReviewLockResponse,
+    summary="Acquire or refresh an employee review lock on a pending_review request",
+)
+@router.post(
+    "/requests/{id}/lock/",
+    response_model=ReviewLockResponse,
+    summary="Acquire or refresh an employee review lock on a pending_review request",
+    include_in_schema=False,
+)
+def lock_request_for_review(
+    id: uuid.UUID,
+    current_user: User = Depends(require_role(UserRole.EMPLOYEE)),
+    db: Session = Depends(get_db),
+    redis_client: Optional[redis.Redis] = Depends(get_redis_client),
+) -> ReviewLockResponse:
+    req = db.query(Request).filter(Request.id == id).first()
+    if not req:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Request not found",
+        )
+
+    if (
+        req.verified_by is not None
+        or req.verified_at is not None
+        or req.status in (RequestStatus.APPROVED, RequestStatus.REJECTED)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=_format_already_verified_detail(req),
+        )
+
+    if req.status != RequestStatus.PENDING_REVIEW:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Only pending_review requests can be locked",
+        )
+
+    acquired, lock_info = acquire_or_refresh_review_lock(
+        redis_client=redis_client,
+        request_id=req.id,
+        employee_id=current_user.id,
+        employee_name=current_user.name,
+    )
+    if not acquired and lock_info is not None:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Request is currently being reviewed by {lock_info.employee_name}",
+        )
+
+    if lock_info is None:
+        return ReviewLockResponse(
+            employee_id=current_user.id,
+            employee_name=current_user.name,
+            locked_at=datetime.now(timezone.utc),
+            expires_in_seconds=settings.REVIEW_LOCK_TTL_SECONDS,
+            is_mine=True,
+        )
+
+    return _to_lock_response(lock_info, current_user.id)  # type: ignore[return-value]
+
+
+@router.delete(
+    "/requests/{id}/lock",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Release the current employee's review lock on a request",
+)
+@router.delete(
+    "/requests/{id}/lock/",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Release the current employee's review lock on a request",
+    include_in_schema=False,
+)
+def unlock_request_for_review(
+    id: uuid.UUID,
+    current_user: User = Depends(require_role(UserRole.EMPLOYEE)),
+    redis_client: Optional[redis.Redis] = Depends(get_redis_client),
+) -> Response:
+    release_review_lock(
+        redis_client=redis_client,
+        request_id=id,
+        employee_id=current_user.id,
+    )
+    return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
 @router.post(
@@ -197,48 +333,76 @@ def verify_request(
     verify_in: VerifyRequest,
     current_user: User = Depends(require_role(UserRole.EMPLOYEE)),
     db: Session = Depends(get_db),
+    redis_client: Optional[redis.Redis] = Depends(get_redis_client),
 ) -> EmployeeRequestResponse:
-    req = db.query(Request).filter(Request.id == id).first()
-    if not req:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="Request not found",
-        )
-
-    # Review Focus #4: If already verified, return 409 Conflict
-    if (
-        req.verified_by is not None
-        or req.verified_at is not None
-        or req.status in (RequestStatus.APPROVED, RequestStatus.REJECTED)
-    ):
+    review_lock = get_review_lock(redis_client, id)
+    if review_lock is not None and str(review_lock.employee_id) != str(current_user.id):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="Request has already been verified",
+            detail=f"Request is currently being reviewed by {review_lock.employee_name}",
         )
 
-    clean_decision = verify_in.decision.strip().lower()
-    if clean_decision not in ("approved", "rejected"):
+    mutex_token, holder = acquire_verify_mutex(
+        redis_client=redis_client,
+        request_id=id,
+        employee_id=current_user.id,
+        employee_name=current_user.name,
+    )
+    if mutex_token is None:
+        holder_name = (holder or {}).get("employee_name") or "another employee"
         raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Decision must be 'approved' or 'rejected'",
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Request is currently being processed by {holder_name}",
         )
 
-    if clean_decision == "rejected":
-        if not verify_in.reason or not verify_in.reason.strip():
+    try:
+        query = db.query(Request).filter(Request.id == id)
+        if db.bind is not None and db.bind.dialect.name == "postgresql":
+            query = query.with_for_update()
+        req = query.first()
+        if not req:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Request not found",
+            )
+
+        # Review Focus #4: If already verified, return 409 Conflict
+        if (
+            req.verified_by is not None
+            or req.verified_at is not None
+            or req.status in (RequestStatus.APPROVED, RequestStatus.REJECTED)
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=_format_already_verified_detail(req),
+            )
+
+        clean_decision = verify_in.decision.strip().lower()
+        if clean_decision not in ("approved", "rejected"):
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Rejection reason is required when rejecting a request",
+                detail="Decision must be 'approved' or 'rejected'",
             )
-        req.status = RequestStatus.REJECTED
-        req.rejection_reason = verify_in.reason.strip()
-    else:
-        req.status = RequestStatus.APPROVED
-        req.rejection_reason = None
-        get_handler(req.request_type).on_approved(req, db)
 
-    req.verified_by = current_user.id
-    req.verified_at = datetime.now(timezone.utc)
+        if clean_decision == "rejected":
+            if not verify_in.reason or not verify_in.reason.strip():
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="Rejection reason is required when rejecting a request",
+                )
+            req.status = RequestStatus.REJECTED
+            req.rejection_reason = verify_in.reason.strip()
+        else:
+            req.status = RequestStatus.APPROVED
+            req.rejection_reason = None
+            get_handler(req.request_type).on_approved(req, db)
 
-    db.commit()
-    db.refresh(req)
-    return _to_employee_response(req)
+        req.verified_by = current_user.id
+        req.verified_at = datetime.now(timezone.utc)
+
+        db.commit()
+        db.refresh(req)
+        release_review_lock(redis_client, id, current_user.id, force=True)
+        return _to_employee_response(req, review_lock=None, current_user_id=current_user.id)
+    finally:
+        release_verify_mutex(redis_client, id, mutex_token)

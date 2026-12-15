@@ -9,6 +9,7 @@ from app.api.routes import accounts, auth, chat, documents, employee, requests
 from app.config import settings
 from app.services.ocr.extractor import recover_stuck_processing_requests
 from app.services.rag.indexer import sync_knowledge_base
+from app.services.redis_client import close_redis_client, ping_redis
 
 logger = logging.getLogger(__name__)
 
@@ -34,7 +35,11 @@ async def lifespan(app: FastAPI):
     finally:
         db_gen.close()
 
+    ping_redis()
+
     yield
+
+    close_redis_client()
 
 
 app = FastAPI(

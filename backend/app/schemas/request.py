@@ -99,6 +99,14 @@ class ExtractedDataResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
 
+class ReviewLockResponse(BaseModel):
+    employee_id: uuid.UUID
+    employee_name: str
+    locked_at: datetime
+    expires_in_seconds: int
+    is_mine: bool = False
+
+
 class EmployeeRequestResponse(BaseModel):
     id: uuid.UUID
     customer_id: uuid.UUID
@@ -120,5 +128,6 @@ class EmployeeRequestResponse(BaseModel):
     validation_results: List[ValidationResultResponse] = Field(default_factory=list)
     required_documents: List[DocumentType] = Field(default_factory=list)
     current_account: Optional[BankAccountResponse] = None
+    review_lock: Optional[ReviewLockResponse] = None
 
     model_config = ConfigDict(from_attributes=True)

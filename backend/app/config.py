@@ -3,6 +3,9 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 class Settings(BaseSettings):
     DATABASE_URL: str = "postgresql://postgres:postgres@localhost:5432/nileops"
+    REDIS_URL: str = "redis://localhost:6379/0"
+    REVIEW_LOCK_TTL_SECONDS: int = 300
+    VERIFY_LOCK_TTL_SECONDS: int = 15
     SECRET_KEY: str = "dev-secret-key-change-in-prod"
     ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 1440

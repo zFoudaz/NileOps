@@ -91,6 +91,14 @@ export interface ExtractedDataResponse {
   validation_results: ValidationResult[];
 }
 
+export interface ReviewLock {
+  employee_id: string;
+  employee_name: string;
+  locked_at: string;
+  expires_in_seconds: number;
+  is_mine: boolean;
+}
+
 export interface BankRequest {
   id: string;
   customer_id: string;
@@ -112,6 +120,7 @@ export interface BankRequest {
   customer_email?: string | null;
   verifier_name?: string | null;
   current_account?: BankAccount | null;
+  review_lock?: ReviewLock | null;
 }
 
 export interface BankAccount {

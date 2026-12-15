@@ -281,7 +281,7 @@ def test_employee_verify_already_verified(client, db_session):
         headers=emp_headers,
     )
     assert second_resp.status_code == 409
-    assert second_resp.json()["detail"] == "Request has already been verified"
+    assert second_resp.json()["detail"] == "Request has already been approved by Employee Reviewer"
 
 
 def test_customer_cannot_access_employee(client, db_session):

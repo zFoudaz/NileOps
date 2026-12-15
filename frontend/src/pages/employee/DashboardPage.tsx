@@ -5,6 +5,7 @@ import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
+import { LockIndicator } from '@/components/ui/lock-indicator';
 import {
   Table,
   TableHeader,
@@ -283,20 +284,21 @@ export const EmployeeDashboardPage: React.FC = () => {
               <TableHead>النوع</TableHead>
               <TableHead>الحالة</TableHead>
               <TableHead>الفحص الآلي</TableHead>
+              <TableHead className="w-[64px] text-center">القفل</TableHead>
               <TableHead></TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {isLoading && paginatedRequests.length === 0 ? (
               <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={6} className="text-center py-12 text-[var(--mut)]">
+                <TableCell colSpan={7} className="text-center py-12 text-[var(--mut)]">
                   <Loader2 className="h-6 w-6 animate-spin text-[var(--teal)] mx-auto mb-2" />
                   جاري تحميل الطلبات...
                 </TableCell>
               </TableRow>
             ) : paginatedRequests.length === 0 ? (
               <TableRow className="hover:bg-transparent">
-                <TableCell colSpan={6} className="text-center py-12 text-[var(--mut)]">
+                <TableCell colSpan={7} className="text-center py-12 text-[var(--mut)]">
                   لا توجد طلبات مطابقة.
                 </TableCell>
               </TableRow>
@@ -341,6 +343,11 @@ export const EmployeeDashboardPage: React.FC = () => {
                       ) : (
                         <Badge variant="secondary">◔ قيد التقييم</Badge>
                       )}
+                    </TableCell>
+                    <TableCell className="text-center">
+                      {req.status === 'pending_review' && req.review_lock ? (
+                        <LockIndicator reviewLock={req.review_lock} />
+                      ) : null}
                     </TableCell>
                     <TableCell onClick={(e) => e.stopPropagation()}>
                       <Button

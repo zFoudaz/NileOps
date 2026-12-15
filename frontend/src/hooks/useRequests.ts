@@ -9,6 +9,7 @@ import type {
   ExtractedDataResponse,
   ProcessResponse,
   RequestType,
+  ReviewLock,
 } from '@/types';
 
 export function useRequests() {
@@ -314,6 +315,32 @@ export function useRequests() {
     []
   );
 
+  const acquireReviewLock = useCallback(async (id: string): Promise<ReviewLock> => {
+    try {
+      const response = await api.post<ReviewLock>(`/employee/requests/${id}/lock`);
+      return response.data;
+    } catch (err: unknown) {
+      const axiosErr = err as {
+        response?: { status?: number; data?: { detail?: string } };
+      };
+      const message =
+        axiosErr.response?.data?.detail || 'تعذر حجز الطلب للمراجعة';
+      const customError = new Error(message) as Error & { status?: number };
+      if (axiosErr.response?.status) {
+        customError.status = axiosErr.response.status;
+      }
+      throw customError;
+    }
+  }, []);
+
+  const releaseReviewLock = useCallback(async (id: string): Promise<void> => {
+    try {
+      await api.delete(`/employee/requests/${id}/lock`);
+    } catch {
+      // Best-effort cleanup; TTL will expire automatically if release fails
+    }
+  }, []);
+
   const getMyAccounts = useCallback(async (): Promise<BankAccount[]> => {
     try {
       const response = await api.get<BankAccount[]>('/accounts/me');
@@ -339,5 +366,7 @@ export function useRequests() {
     getEmployeeRequests,
     getEmployeeRequestDetail,
     verifyRequest,
+    acquireReviewLock,
+    releaseReviewLock,
   };
 }

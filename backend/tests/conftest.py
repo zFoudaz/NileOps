@@ -1,5 +1,6 @@
 import sys
 from pathlib import Path
+import fakeredis
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
@@ -14,6 +15,7 @@ if str(backend_root) not in sys.path:
 from app.database import Base, get_db
 import app.models  # Register all models on Base.metadata
 from app.main import app as fastapi_app
+from app.services.redis_client import get_redis_client
 
 test_engine = create_engine(
     "sqlite:///:memory:",
@@ -35,7 +37,15 @@ def db_session():
 
 
 @pytest.fixture
-def client(db_session):
+def fake_redis():
+    server = fakeredis.FakeRedis(decode_responses=True)
+    yield server
+    server.flushall()
+    server.close()
+
+
+@pytest.fixture
+def client(db_session, fake_redis):
     def override_get_db():
         try:
             yield db_session
@@ -43,6 +53,7 @@ def client(db_session):
             pass
 
     fastapi_app.dependency_overrides[get_db] = override_get_db
+    fastapi_app.dependency_overrides[get_redis_client] = lambda: fake_redis
     with TestClient(fastapi_app) as test_client:
         yield test_client
     fastapi_app.dependency_overrides.clear()
