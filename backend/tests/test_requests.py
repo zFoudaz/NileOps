@@ -264,3 +264,35 @@ def test_delete_nonexistent_request(client):
     resp = client.delete(f"/api/requests/{fake_id}", headers={"Authorization": f"Bearer {token}"})
     assert resp.status_code == 404
 
+
+def test_get_stale_processing_request_recovers_to_pending_upload(client, db_session):
+    """GET /api/requests/{id} keeps fresh processing intact and resets stale processing to pending_upload."""
+    from datetime import datetime, timedelta, timezone
+    from app.models.request import Request
+
+    token = get_auth_token(client, email="stale_proc_get@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    create_resp = client.post(
+        "/api/requests/",
+        json={"request_type": "account_opening", "sub_type": "youth"},
+        headers=headers,
+    )
+    req_id = create_resp.json()["id"]
+
+    req = db_session.query(Request).filter(Request.id == uuid.UUID(req_id)).first()
+    req.status = RequestStatus.PROCESSING
+    req.updated_at = datetime.now(timezone.utc)
+    db_session.commit()
+
+    fresh_resp = client.get(f"/api/requests/{req_id}", headers=headers)
+    assert fresh_resp.status_code == 200
+    assert fresh_resp.json()["status"] == RequestStatus.PROCESSING.value
+
+    req.updated_at = datetime.now(timezone.utc) - timedelta(minutes=15)
+    db_session.commit()
+
+    stale_resp = client.get(f"/api/requests/{req_id}", headers=headers)
+    assert stale_resp.status_code == 200
+    assert stale_resp.json()["status"] == RequestStatus.PENDING_UPLOAD.value
+

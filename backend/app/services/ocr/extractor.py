@@ -4,7 +4,7 @@ import json
 import logging
 import mimetypes
 from pathlib import Path
-from typing import Any, Dict, Optional, Set, Union
+from typing import Any, Dict, Iterable, Optional, Set, Union
 from uuid import UUID
 
 from langchain_core.messages import HumanMessage
@@ -37,6 +37,23 @@ def is_processing_stale(req: Request, timeout_seconds: Optional[int] = None) -> 
         updated_at = updated_at.replace(tzinfo=timezone.utc)
     threshold = timeout_seconds if timeout_seconds is not None else settings.PROCESSING_TIMEOUT_SECONDS
     return (datetime.now(timezone.utc) - updated_at).total_seconds() >= threshold
+
+
+def recover_if_processing_stale(
+    requests_or_req: Union[Request, Iterable[Request]],
+    db: Session,
+) -> bool:
+    """Reset any stale PROCESSING request(s) back to PENDING_UPLOAD so customer polling never deadlocks."""
+    items = [requests_or_req] if isinstance(requests_or_req, Request) else list(requests_or_req)
+    changed = False
+    for req in items:
+        if is_processing_stale(req):
+            req.status = RequestStatus.PENDING_UPLOAD
+            req.updated_at = datetime.now(timezone.utc)
+            changed = True
+    if changed:
+        db.commit()
+    return changed
 
 
 def recover_stuck_processing_requests(db: Optional[Session] = None) -> int:

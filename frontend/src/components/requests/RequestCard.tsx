@@ -33,9 +33,9 @@ function getStatusMeta(status: RequestStatus): {
       return {
         variant: 'info',
         icon: '◔',
-        nextStep: 'جاري الفحص الآلي للمستندات',
-        cta: 'متابعة المعالجة',
-        targetPath: (id) => `/requests/${id}/upload`,
+        nextStep: 'جاري الفحص الآلي للمستندات في الخلفية',
+        cta: 'متابعة حالة الطلب',
+        targetPath: (id) => `/requests/${id}`,
       };
     case 'pending_correction':
       return {

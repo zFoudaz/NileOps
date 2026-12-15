@@ -11,7 +11,7 @@ import { useRequests } from '@/hooks/useRequests';
 import { useToast } from '@/hooks/useToast';
 import type { ExtractedDataResponse, DocumentExtractedData } from '@/types';
 import { DOCUMENT_TYPE_LABELS } from '@/lib/constants';
-import { resolveImageUrl } from '@/lib/api';
+import api, { resolveImageUrl } from '@/lib/api';
 import { cn } from '@/lib/utils';
 
 export const ReviewDataPage: React.FC = () => {
@@ -72,6 +72,33 @@ export const ReviewDataPage: React.FC = () => {
     };
   }, [id, getExtractedData, toast]);
 
+  const isProcessing = extractedData?.status === 'processing';
+
+  useEffect(() => {
+    if (!id || !isProcessing) return;
+    let cancelled = false;
+    const pollTimer = setInterval(() => {
+      void api
+        .get<ExtractedDataResponse>(`/requests/${id}/extracted-data`)
+        .then((resp) => {
+          if (!cancelled && resp.data) {
+            setExtractedData(resp.data);
+            if (resp.data.documents && resp.data.documents.length > 0) {
+              setActiveDocId((prev) => prev || resp.data.documents[0].document_id || resp.data.documents[0].id);
+            }
+          }
+        })
+        .catch(() => {
+          // Continue quiet polling
+        });
+    }, 3000);
+
+    return () => {
+      cancelled = true;
+      clearInterval(pollTimer);
+    };
+  }, [id, isProcessing]);
+
   const handleConfirmSubmit = async () => {
     if (!id) return;
     try {
@@ -112,6 +139,32 @@ export const ReviewDataPage: React.FC = () => {
             الرجوع لرفع المستندات
           </Button>
         </Link>
+      </Card>
+    );
+  }
+
+  if (extractedData.status === 'processing') {
+    return (
+      <Card className="p-8 text-center space-y-4">
+        <Loader2 className="h-8 w-8 animate-spin text-[var(--teal)] mx-auto" />
+        <div className="space-y-1">
+          <h2 className="text-lg font-bold m-0">جاري قراءة وفحص المستندات في الخلفية</h2>
+          <p className="text-sm text-[var(--mut)] m-0">
+            ستظهر البيانات المستخرجة هنا تلقائياً فور اكتمال الفحص، أو يمكنك متابعة حالة الطلب.
+          </p>
+        </div>
+        <div className="flex items-center justify-center gap-3 flex-wrap">
+          <Link to={`/requests/${id}`}>
+            <Button variant="outline" size="sm">
+              متابعة حالة الطلب
+            </Button>
+          </Link>
+          <Link to="/dashboard">
+            <Button variant="ghost" size="sm">
+              الرجوع للوحة التحكم
+            </Button>
+          </Link>
+        </div>
       </Card>
     );
   }
