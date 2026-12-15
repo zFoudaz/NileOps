@@ -6,6 +6,10 @@ from app.schemas.user import (
     TokenData,
 )
 from app.schemas.document import DocumentResponse
+from app.schemas.document_verification import (
+    DocumentVerificationResponse,
+    VerificationCheckItem,
+)
 from app.schemas.request import (
     RequestCreate,
     RequestResponse,
@@ -26,6 +30,8 @@ __all__ = [
     "Token",
     "TokenData",
     "DocumentResponse",
+    "DocumentVerificationResponse",
+    "VerificationCheckItem",
     "RequestCreate",
     "RequestResponse",
     "ValidationResultResponse",
