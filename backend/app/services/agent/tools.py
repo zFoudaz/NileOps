@@ -9,6 +9,7 @@ from app.models.bank_account import BankAccount
 from app.models.request import Request
 from app.models.user import User
 from app.services.rag.retriever import retrieve_knowledge
+from app.services.validation.business_rules import compute_customer_visible_auto_decision
 
 
 def _enum_val(val: Any) -> Any:
@@ -82,7 +83,7 @@ def build_customer_tools(
                 "request_type": _enum_val(req.request_type),
                 "sub_type": req.sub_type,
                 "status": _enum_val(req.status),
-                "auto_decision": _enum_val(req.auto_decision) if req.auto_decision else None,
+                "auto_decision": _enum_val(vis_decision) if (vis_decision := compute_customer_visible_auto_decision(req)) else None,
                 "rejection_reason": req.rejection_reason,
                 "created_at": req.created_at.isoformat() if req.created_at else None,
                 "updated_at": req.updated_at.isoformat() if req.updated_at else None,
@@ -138,12 +139,13 @@ def build_customer_tools(
             for vr in (req.validation_results or [])
         ]
 
+        vis_decision = compute_customer_visible_auto_decision(req)
         payload = {
             "id": str(req.id),
             "request_type": _enum_val(req.request_type),
             "sub_type": req.sub_type,
             "status": _enum_val(req.status),
-            "auto_decision": _enum_val(req.auto_decision) if req.auto_decision else None,
+            "auto_decision": _enum_val(vis_decision) if vis_decision else None,
             "rejection_reason": req.rejection_reason,
             "required_documents": required_types,
             "uploaded_documents": uploaded_docs,

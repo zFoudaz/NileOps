@@ -10,6 +10,7 @@ from app.config import settings
 from app.services.ocr.extractor import recover_stuck_processing_requests
 from app.services.rag.indexer import sync_knowledge_base
 from app.services.redis_client import close_redis_client, ping_redis
+from app.services.verification.service import recover_stuck_verifications
 
 logger = logging.getLogger(__name__)
 
@@ -25,6 +26,7 @@ async def lifespan(app: FastAPI):
     try:
         db = next(db_gen)
         recover_stuck_processing_requests(db=db)
+        recover_stuck_verifications(db=db)
         if settings.RAG_AUTO_INDEX_ON_STARTUP and db.bind is not None and db.bind.dialect.name != "sqlite":
             try:
                 sync_knowledge_base(db=db)

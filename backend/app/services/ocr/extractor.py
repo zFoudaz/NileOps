@@ -217,6 +217,7 @@ def process_request_documents(request_id: UUID, db: Optional[Session] = None) ->
         decision = compute_auto_decision(
             validations,
             request_type=req.request_type if req else None,
+            sub_type=req.sub_type if req else None,
         )
 
         if req:
