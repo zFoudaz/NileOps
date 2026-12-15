@@ -1,6 +1,16 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { ZoomIn, ZoomOut, RotateCw, Maximize2, RotateCcw, Image as ImageIcon, X } from 'lucide-react';
+import {
+  ZoomIn,
+  ZoomOut,
+  RotateCw,
+  Maximize2,
+  RotateCcw,
+  Image as ImageIcon,
+  X,
+  ChevronLeft,
+  ChevronRight,
+} from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import type { Document } from '@/types';
@@ -35,6 +45,11 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
 
   const activeId = selectedDocumentId || internalSelectedId;
   const currentDoc = docList.find((d) => d.id === activeId) || docList[0];
+  const currentIndex = React.useMemo(() => {
+    if (!currentDoc) return 0;
+    const idx = docList.findIndex((d) => d.id === currentDoc.id);
+    return idx >= 0 ? idx : 0;
+  }, [docList, currentDoc]);
 
   const [zoom, setZoom] = useState<number>(1);
   const [rotation, setRotation] = useState<number>(0);
@@ -51,14 +66,29 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
     setPan({ x: 0, y: 0 });
   }, []);
 
-  const handleSelectDoc = (id: string) => {
-    if (onSelectDocument) {
-      onSelectDocument(id);
-    } else {
-      setInternalSelectedId(id);
-    }
-    resetTransform();
-  };
+  const handleSelectDoc = useCallback(
+    (id: string) => {
+      if (onSelectDocument) {
+        onSelectDocument(id);
+      } else {
+        setInternalSelectedId(id);
+      }
+      resetTransform();
+    },
+    [onSelectDocument, resetTransform]
+  );
+
+  const handlePrevDoc = useCallback(() => {
+    if (docList.length <= 1) return;
+    const prevIdx = (currentIndex - 1 + docList.length) % docList.length;
+    handleSelectDoc(docList[prevIdx].id);
+  }, [docList, currentIndex, handleSelectDoc]);
+
+  const handleNextDoc = useCallback(() => {
+    if (docList.length <= 1) return;
+    const nextIdx = (currentIndex + 1) % docList.length;
+    handleSelectDoc(docList[nextIdx].id);
+  }, [docList, currentIndex, handleSelectDoc]);
 
   const handleZoomIn = () => setZoom((prev) => Math.min(Number((prev + 0.25).toFixed(2)), 4.0));
   const handleZoomOut = () => setZoom((prev) => Math.max(Number((prev - 0.25).toFixed(2)), 0.5));
@@ -87,8 +117,41 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && isFullscreen) setIsFullscreen(false);
-      if (isFullscreen) {
+      if (e.key === 'Escape' && isFullscreen) {
+        setIsFullscreen(false);
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      const isEditingText =
+        !!target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if (
+        !isEditingText &&
+        !e.altKey &&
+        !e.ctrlKey &&
+        !e.metaKey &&
+        !e.shiftKey &&
+        docList.length > 1 &&
+        (isFullscreen || !document.querySelector('[role="dialog"][aria-modal="true"]'))
+      ) {
+        if (e.key === 'ArrowLeft') {
+          e.preventDefault();
+          handleNextDoc();
+          return;
+        }
+        if (e.key === 'ArrowRight') {
+          e.preventDefault();
+          handlePrevDoc();
+          return;
+        }
+      }
+
+      if (isFullscreen && !isEditingText) {
         if (e.key === '+' || e.key === '=') handleZoomIn();
         if (e.key === '-') handleZoomOut();
         if (e.key === 'r' || e.key === 'R') handleRotate();
@@ -97,7 +160,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isFullscreen, resetTransform]);
+  }, [isFullscreen, resetTransform, docList.length, handleNextDoc, handlePrevDoc]);
 
   const rawUrl = currentDoc ? currentDoc.image_url || currentDoc.file_path : '';
   const resolvedUrl = rawUrl ? resolveImageUrl(rawUrl) : '';
@@ -126,6 +189,11 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
       >
         <div className="flex items-center gap-2 flex-wrap">
           <b className="text-[14px]">{docLabel}</b>
+          {docList.length > 1 && (
+            <span className={cn('ltr text-[12px] font-medium', isFullscreen ? 'text-white/75' : 'text-[var(--mut)]')}>
+              {currentIndex + 1} / {docList.length}
+            </span>
+          )}
           {currentDoc && currentDoc.ocr_required === false && (
             <Badge variant="warning" className="text-[11px]">
               صورة للمراجعة (بدون OCR)
@@ -218,6 +286,41 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
           zoom > 1 ? (isDragging ? 'cursor-grabbing' : 'cursor-grab') : 'cursor-default'
         )}
       >
+        {docList.length > 1 && (
+          <>
+            <button
+              type="button"
+              onClick={handlePrevDoc}
+              onMouseDown={(e) => e.stopPropagation()}
+              aria-label="المستند السابق"
+              title="المستند السابق (→)"
+              className={cn(
+                'absolute top-1/2 -translate-y-1/2 z-10 flex items-center justify-center rounded-full border transition cursor-pointer',
+                isFullscreen
+                  ? 'right-4 h-11 w-11 bg-[var(--teal2)]/85 hover:bg-[var(--teal2)] text-white border-white/25 shadow-md'
+                  : 'right-2.5 h-9 w-9 bg-[var(--card)]/90 hover:bg-[var(--card)] text-[var(--ink)] border-[var(--line)] shadow-sm'
+              )}
+            >
+              <ChevronRight className="h-5 w-5" />
+            </button>
+            <button
+              type="button"
+              onClick={handleNextDoc}
+              onMouseDown={(e) => e.stopPropagation()}
+              aria-label="المستند التالي"
+              title="المستند التالي (←)"
+              className={cn(
+                'absolute top-1/2 -translate-y-1/2 z-10 flex items-center justify-center rounded-full border transition cursor-pointer',
+                isFullscreen
+                  ? 'left-4 h-11 w-11 bg-[var(--teal2)]/85 hover:bg-[var(--teal2)] text-white border-white/25 shadow-md'
+                  : 'left-2.5 h-9 w-9 bg-[var(--card)]/90 hover:bg-[var(--card)] text-[var(--ink)] border-[var(--line)] shadow-sm'
+              )}
+            >
+              <ChevronLeft className="h-5 w-5" />
+            </button>
+          </>
+        )}
+
         {!currentDoc || !resolvedUrl ? (
           <div className="p-8 text-center text-[var(--mut)] text-sm">لا يوجد مستند للعرض</div>
         ) : hasError ? (
