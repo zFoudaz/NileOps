@@ -81,6 +81,32 @@ def get_chat_llm(**kwargs: Any) -> BaseChatModel:
     return create_chat_model(settings.CHAT_PROVIDER, settings.CHAT_MODEL, **kwargs)
 
 
+def _resolve_verifier_config() -> tuple[str, str, str]:
+    provider = (getattr(settings, "VERIFIER_PROVIDER", "") or "").strip() or settings.OCR_PROVIDER
+    model = (getattr(settings, "VERIFIER_MODEL", "") or "").strip() or settings.OCR_MODEL
+    base_url = (
+        (getattr(settings, "VERIFIER_BASE_URL", "") or "").strip()
+        or (getattr(settings, "OCR_BASE_URL", "") or "").strip()
+    )
+    return provider, model, base_url
+
+
+def get_verifier_model_name() -> str:
+    """Return '<provider>:<model>' identifier for the active document verification VLM."""
+    provider, model, _ = _resolve_verifier_config()
+    return f"{provider}:{model}"
+
+
+def get_verifier_llm(**kwargs: Any) -> BaseChatModel:
+    """Instantiate the VLM configured for document verification (defaults to OCR VLM)."""
+    provider, model, default_base_url = _resolve_verifier_config()
+    base_url = kwargs.pop("base_url", None) or default_base_url or None
+    if base_url and isinstance(base_url, str) and base_url.strip():
+        kwargs["base_url"] = base_url.strip()
+    kwargs.setdefault("temperature", 0.0)
+    return create_chat_model(provider, model, **kwargs)
+
+
 def get_embeddings(**kwargs: Any) -> OllamaEmbeddings:
     """Instantiate the local Ollama embeddings model configured for RAG."""
     model = kwargs.pop("model", None) or settings.EMBEDDING_MODEL

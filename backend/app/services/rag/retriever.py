@@ -8,20 +8,9 @@ from app.config import settings
 from app.models.knowledge import KnowledgeChunk
 from app.services.llm.factory import get_embeddings
 from app.services.rag.indexer import sync_knowledge_base
+from app.services.validation.helpers import normalize_arabic
 
-_ARABIC_DIACRITICS = re.compile(r"[\u064B-\u065F\u0670\u0640]")
 _TOKEN_RE = re.compile(r"[a-z0-9_]+|[\u0621-\u064A0-9]+")
-_ARABIC_DIGITS = str.maketrans("٠١٢٣٤٥٦٧٨٩", "0123456789")
-
-
-def normalize_arabic(text: str) -> str:
-    """Normalize Arabic letters, digits, diacritics, and English casing for hybrid matching."""
-    if not text:
-        return ""
-    cleaned = _ARABIC_DIACRITICS.sub("", text).translate(_ARABIC_DIGITS).lower()
-    cleaned = re.sub(r"[أإآ]", "ا", cleaned)
-    cleaned = cleaned.replace("ى", "ي").replace("ة", "ه")
-    return cleaned
 
 
 def _tokenize(text: str) -> set[str]:

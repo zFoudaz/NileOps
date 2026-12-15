@@ -66,6 +66,7 @@ class KycUpdateHandler(RequestTypeHandler):
         KycUpdateType.FULL_KYC.value,
     }
     ocr_documents = KYC_OCR_DOCUMENTS
+    agent_verified_documents = {DocumentType.PROOF_OF_INCOME}
     auto_reject_rules = {"id_expiry", "bank_account_check"}
     non_editable_fields = {"expiry_date"}
 
