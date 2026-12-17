@@ -5,7 +5,11 @@ from app.schemas.user import (
     Token,
     TokenData,
 )
-from app.schemas.document import DocumentResponse
+from app.schemas.document import (
+    DocumentOcrStatusItem,
+    DocumentResponse,
+    OcrStatusResponse,
+)
 from app.schemas.document_verification import (
     DocumentVerificationResponse,
     VerificationCheckItem,
@@ -30,6 +34,8 @@ __all__ = [
     "Token",
     "TokenData",
     "DocumentResponse",
+    "DocumentOcrStatusItem",
+    "OcrStatusResponse",
     "DocumentVerificationResponse",
     "VerificationCheckItem",
     "RequestCreate",

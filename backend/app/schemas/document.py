@@ -1,8 +1,8 @@
 import uuid
 from datetime import datetime
-from typing import Any, Optional
-from pydantic import BaseModel, ConfigDict, model_validator
-from app.models.enums import DocumentType
+from typing import Any, List, Optional
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+from app.models.enums import DocumentType, RequestStatus
 
 
 class DocumentResponse(BaseModel):
@@ -25,3 +25,30 @@ class DocumentResponse(BaseModel):
             norm_path = self.file_path.replace("\\", "/")
             self.image_url = f"/{norm_path}" if not norm_path.startswith("/") else norm_path
         return self
+
+
+class DocumentOcrStatusItem(BaseModel):
+    document_id: uuid.UUID
+    document_type: DocumentType
+    ocr_required: bool
+    ocr_completed: bool
+    ocr_status: str
+    error: Optional[str] = None
+
+
+class OcrStatusResponse(BaseModel):
+    request_id: uuid.UUID
+    request_status: RequestStatus
+    workflow_id: str
+    run_id: Optional[str] = None
+    workflow_status: str
+    current_stage: Optional[str] = None
+    current_document_id: Optional[uuid.UUID] = None
+    current_document_type: Optional[DocumentType] = None
+    current_step: Optional[str] = None
+    total_ocr_documents: int
+    completed_ocr_documents: int
+    pending_ocr_documents: int
+    started_at: Optional[datetime] = None
+    closed_at: Optional[datetime] = None
+    documents: List[DocumentOcrStatusItem] = Field(default_factory=list)

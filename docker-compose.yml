@@ -65,6 +65,10 @@ services:
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - OPENAI_BASE_URL=${OPENAI_BASE_URL:-}
       - UPLOAD_DIR=uploads
+      - TEMPORAL_ADDRESS=${TEMPORAL_ADDRESS:-temporal:7233}
+      - TEMPORAL_NAMESPACE=${TEMPORAL_NAMESPACE:-default}
+      - TEMPORAL_TASK_QUEUE=${TEMPORAL_TASK_QUEUE:-nileops-ocr}
+      - TEMPORAL_MAX_CONCURRENT_ACTIVITIES=${TEMPORAL_MAX_CONCURRENT_ACTIVITIES:-4}
       - DEFAULT_EMPLOYEE_NAME=${DEFAULT_EMPLOYEE_NAME:-أحمد فؤاد}
       - DEFAULT_EMPLOYEE_EMAIL=${DEFAULT_EMPLOYEE_EMAIL:-employee@nileops.com}
       - DEFAULT_EMPLOYEE_PASSWORD=${DEFAULT_EMPLOYEE_PASSWORD:-EmployeePass123!}
@@ -78,6 +82,77 @@ services:
       postgres:
         condition: service_healthy
       redis:
+        condition: service_healthy
+      temporal:
+        condition: service_healthy
+
+  temporal:
+    image: temporalio/temporal:latest
+    container_name: nileops-temporal
+    restart: unless-stopped
+    command:
+      - server
+      - start-dev
+      - --ip
+      - 0.0.0.0
+      - --ui-port
+      - "8233"
+      - --db-filename
+      - /home/temporal/temporal.db
+    ports:
+      - "${TEMPORAL_PORT:-7233}:7233"
+      - "${TEMPORAL_UI_PORT:-8233}:8233"
+    volumes:
+      - temporal_data:/home/temporal
+    healthcheck:
+      test: ["CMD", "temporal", "operator", "cluster", "health", "--address", "localhost:7233"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+
+  temporal-worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: nileops-temporal-worker
+    restart: unless-stopped
+    entrypoint: ["python", "-m", "app.temporal.worker"]
+    healthcheck:
+      disable: true
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    env_file:
+      - path: .env
+        required: false
+      - path: backend/.env
+        required: false
+    environment:
+      - DATABASE_URL=postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-nileops}
+      - OLLAMA_BASE_URL=${OLLAMA_BASE_URL:-http://host.docker.internal:11434}
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-qwen3.5:4b}
+      - OCR_PROVIDER=${OCR_PROVIDER:-ollama}
+      - OCR_MODEL=${OCR_MODEL:-qwen3.5:4b}
+      - OCR_BASE_URL=${OCR_BASE_URL:-}
+      - PARSER_PROVIDER=${PARSER_PROVIDER:-ollama}
+      - PARSER_MODEL=${PARSER_MODEL:-qwen3.5:4b}
+      - PARSER_BASE_URL=${PARSER_BASE_URL:-}
+      - LLM_TIMEOUT_SECONDS=${LLM_TIMEOUT_SECONDS:-120}
+      - PROCESSING_TIMEOUT_SECONDS=${PROCESSING_TIMEOUT_SECONDS:-300}
+      - OPENAI_API_KEY=${OPENAI_API_KEY:-}
+      - OPENAI_BASE_URL=${OPENAI_BASE_URL:-}
+      - UPLOAD_DIR=uploads
+      - TEMPORAL_ADDRESS=${TEMPORAL_ADDRESS:-temporal:7233}
+      - TEMPORAL_NAMESPACE=${TEMPORAL_NAMESPACE:-default}
+      - TEMPORAL_TASK_QUEUE=${TEMPORAL_TASK_QUEUE:-nileops-ocr}
+      - TEMPORAL_MAX_CONCURRENT_ACTIVITIES=${TEMPORAL_MAX_CONCURRENT_ACTIVITIES:-4}
+    volumes:
+      - ./backend/uploads:/app/uploads
+      - ./sample_documents:/app/sample_documents:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      temporal:
         condition: service_healthy
 
   redis:
@@ -110,4 +185,6 @@ services:
 
 volumes:
   postgres_data:
+    driver: local
+  temporal_data:
     driver: local
