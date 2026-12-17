@@ -1,20 +1,36 @@
 from datetime import datetime, timezone
+import logging
+from typing import List, Optional
 import uuid
-from fastapi import APIRouter, BackgroundTasks, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
 from sqlalchemy.orm import Session
+from temporalio.exceptions import WorkflowAlreadyStartedError
 
-from app.api.deps import get_db, require_role
+from app.api.deps import get_current_user, get_db, require_role
 from app.models.document import Document
 from app.models.enums import DocumentType, RequestStatus, UserRole
 from app.models.request import Request
 from app.models.user import User
-from app.schemas.document import DocumentResponse
+from app.schemas.document import DocumentOcrStatusItem, DocumentResponse, OcrStatusResponse
 from app.schemas.request import ProcessResponse
-from app.services.ocr.extractor import is_processing_stale, process_request_documents
+from app.services.ocr.extractor import is_processing_stale, recover_if_processing_stale
 from app.services.request_types import get_handler
+from app.temporal.client import (
+    get_ocr_workflow_status,
+    ocr_workflow_id,
+    start_ocr_workflow,
+)
 from app.utils.file_storage import save_upload
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
+
+
+def _doc_created_sort_key(doc: Document) -> datetime:
+    ts = doc.created_at
+    if ts is None:
+        return datetime.min.replace(tzinfo=timezone.utc)
+    return ts if ts.tzinfo is not None else ts.replace(tzinfo=timezone.utc)
 
 
 @router.post(
@@ -98,7 +114,6 @@ def upload_document(
 )
 def process_request(
     id: uuid.UUID,
-    background_tasks: BackgroundTasks,
     current_user: User = Depends(require_role(UserRole.CUSTOMER)),
     db: Session = Depends(get_db),
 ) -> ProcessResponse:
@@ -117,6 +132,8 @@ def process_request(
             detail=f"Request cannot be processed in '{req.status}' status",
         )
 
+    stale_retry = req.status != RequestStatus.PENDING_UPLOAD and is_processing_stale(req)
+
     # 3. Verify all required documents for req.sub_type are uploaded
     handler = get_handler(req.request_type)
     required_docs = handler.get_required_documents(req.sub_type)
@@ -129,19 +146,145 @@ def process_request(
             detail=f"Missing required documents: {missing_names}",
         )
 
-    # 3. Update request status to processing and refresh timestamp
+    # 4. Update request status to processing and refresh timestamp
     req.status = RequestStatus.PROCESSING
     req.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(req)
 
-    # 4. Enqueue background processing task
-    background_tasks.add_task(process_request_documents, req.id)
+    # 5. Start Temporal OCR workflow (replaces FastAPI BackgroundTasks so OCR never runs twice)
+    try:
+        start_ocr_workflow(req.id, terminate_existing=stale_retry)
+    except WorkflowAlreadyStartedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="OCR processing workflow is already running for this request",
+        ) from exc
+    except Exception as exc:
+        logger.exception("Failed to start Temporal OCR workflow for request %s: %s", req.id, exc)
+        req.status = RequestStatus.PENDING_UPLOAD
+        req.updated_at = datetime.now(timezone.utc)
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="OCR workflow service is temporarily unavailable. Please try again.",
+        ) from exc
 
-    # 5. Return 202 Accepted
+    # 6. Return 202 Accepted
     return ProcessResponse(
         message="Processing started",
         request_id=req.id,
         status=req.status,
+    )
+
+
+@router.get(
+    "/{id}/ocr-status",
+    response_model=OcrStatusResponse,
+    summary="Get OCR processing status for a request and its documents",
+)
+@router.get(
+    "/{id}/ocr-status/",
+    response_model=OcrStatusResponse,
+    summary="Get OCR processing status for a request and its documents",
+    include_in_schema=False,
+)
+def get_request_ocr_status(
+    id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> OcrStatusResponse:
+    req = db.query(Request).filter(Request.id == id).first()
+    if not req:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Request not found",
+        )
+
+    user_role = (
+        current_user.role.value.lower()
+        if hasattr(current_user.role, "value")
+        else str(current_user.role).lower()
+    )
+    if user_role == UserRole.CUSTOMER.value and req.customer_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Request not found",
+        )
+
+    recover_if_processing_stale(req, db)
+    temporal_info = get_ocr_workflow_status(req.id)
+
+    workflow_id = (temporal_info or {}).get("workflow_id") or ocr_workflow_id(req.id)
+    workflow_status = (temporal_info or {}).get("workflow_status") or "not_started"
+    current_stage = (temporal_info or {}).get("stage")
+    current_doc_id_raw = (temporal_info or {}).get("current_document_id")
+    current_step = (temporal_info or {}).get("current_step")
+    failed_docs = (temporal_info or {}).get("failed_documents") or {}
+
+    current_document_id: Optional[uuid.UUID] = None
+    if current_doc_id_raw:
+        try:
+            current_document_id = uuid.UUID(str(current_doc_id_raw))
+        except (ValueError, TypeError):
+            current_document_id = None
+
+    current_doc_type_raw = (temporal_info or {}).get("current_document_type")
+    current_document_type: Optional[DocumentType] = None
+    if current_doc_type_raw:
+        try:
+            current_document_type = DocumentType(str(current_doc_type_raw).strip().lower())
+        except ValueError:
+            current_document_type = None
+
+    doc_items: List[DocumentOcrStatusItem] = []
+    ocr_docs = [d for d in req.documents if d.ocr_required]
+    completed_count = sum(1 for d in ocr_docs if d.ocr_completed)
+
+    for doc in sorted(req.documents, key=_doc_created_sort_key):
+        doc_id_str = str(doc.id)
+        doc_error = failed_docs.get(doc_id_str)
+        if not doc.ocr_required:
+            doc_ocr_status = "not_required"
+        elif doc.ocr_completed:
+            doc_ocr_status = "completed"
+        elif doc_error:
+            doc_ocr_status = "failed"
+        elif workflow_status == "running" and current_doc_id_raw == doc_id_str:
+            doc_ocr_status = current_step or "processing"
+        elif req.status == RequestStatus.PROCESSING or workflow_status == "running":
+            doc_ocr_status = "queued"
+        elif workflow_status in ("failed", "timed_out", "terminated", "canceled"):
+            doc_ocr_status = "failed"
+        else:
+            doc_ocr_status = "pending"
+
+        doc_items.append(
+            DocumentOcrStatusItem(
+                document_id=doc.id,
+                document_type=doc.document_type,
+                ocr_required=doc.ocr_required,
+                ocr_completed=doc.ocr_completed,
+                ocr_status=doc_ocr_status,
+                error=doc_error,
+            )
+        )
+
+    return OcrStatusResponse(
+        request_id=req.id,
+        request_status=req.status,
+        workflow_id=workflow_id,
+        run_id=(temporal_info or {}).get("run_id"),
+        workflow_status=workflow_status,
+        current_stage=current_stage,
+        current_document_id=current_document_id,
+        current_document_type=current_document_type,
+        current_step=current_step,
+        total_ocr_documents=len(ocr_docs),
+        completed_ocr_documents=completed_count,
+        pending_ocr_documents=len(ocr_docs) - completed_count,
+        started_at=(temporal_info or {}).get("started_at"),
+        closed_at=(temporal_info or {}).get("closed_at"),
+        documents=doc_items,
     )
 

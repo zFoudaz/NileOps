@@ -36,6 +36,10 @@ class Settings(BaseSettings):
     LLM_TIMEOUT_SECONDS: int = 120
     PROCESSING_TIMEOUT_SECONDS: int = 300
     UPLOAD_DIR: str = "uploads"
+    TEMPORAL_ADDRESS: str = "localhost:7233"
+    TEMPORAL_NAMESPACE: str = "default"
+    TEMPORAL_TASK_QUEUE: str = "nileops-ocr"
+    TEMPORAL_MAX_CONCURRENT_ACTIVITIES: int = 4
 
     model_config = SettingsConfigDict(
         env_file=".env",

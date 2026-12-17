@@ -7,10 +7,10 @@ from fastapi.staticfiles import StaticFiles
 from app.api.deps import get_db
 from app.api.routes import accounts, auth, chat, documents, employee, requests
 from app.config import settings
-from app.services.ocr.extractor import recover_stuck_processing_requests
 from app.services.rag.indexer import sync_knowledge_base
 from app.services.redis_client import close_redis_client, ping_redis
 from app.services.verification.service import recover_stuck_verifications
+from app.temporal.client import close_temporal_client, init_temporal_client
 
 logger = logging.getLogger(__name__)
 
@@ -21,11 +21,11 @@ async def lifespan(app: FastAPI):
     upload_path = Path(settings.UPLOAD_DIR)
     upload_path.mkdir(parents=True, exist_ok=True)
 
-    # Recover any orphaned 'processing' requests left behind by a prior crash/restart
+    # Recover any orphaned verifications left behind by a prior crash/restart
+    # (OCR durability and recovery are managed by Temporal workflows)
     db_gen = app.dependency_overrides.get(get_db, get_db)()
     try:
         db = next(db_gen)
-        recover_stuck_processing_requests(db=db)
         recover_stuck_verifications(db=db)
         if settings.RAG_AUTO_INDEX_ON_STARTUP and db.bind is not None and db.bind.dialect.name != "sqlite":
             try:
@@ -38,9 +38,11 @@ async def lifespan(app: FastAPI):
         db_gen.close()
 
     ping_redis()
+    await init_temporal_client()
 
     yield
 
+    await close_temporal_client()
     close_redis_client()
 
 

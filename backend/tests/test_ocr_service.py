@@ -547,7 +547,7 @@ def test_process_endpoint_returns_202(client, db_session, tmp_path):
     db_session.add_all([doc1, doc2])
     db_session.commit()
 
-    with patch("app.api.routes.documents.process_request_documents") as mock_bg_task:
+    with patch("app.api.routes.documents.start_ocr_workflow", return_value=f"ocr-process-{req_id}") as mock_start_wf:
         resp = client.post(f"/api/requests/{req_id}/process", headers=headers)
         assert resp.status_code == 202
         body = resp.json()
@@ -558,7 +558,7 @@ def test_process_endpoint_returns_202(client, db_session, tmp_path):
         # Check request status updated in DB
         db_req = db_session.query(Request).filter(Request.id == uuid.UUID(req_id)).first()
         assert db_req.status == RequestStatus.PROCESSING
-        mock_bg_task.assert_called_once_with(uuid.UUID(req_id))
+        mock_start_wf.assert_called_once_with(uuid.UUID(req_id), terminate_existing=False)
 
 
 def test_process_endpoint_missing_documents(client, db_session):
@@ -789,8 +789,159 @@ def test_process_endpoint_allows_retrying_stale_processing_request(client, db_se
     req.updated_at = datetime.now(timezone.utc) - timedelta(minutes=15)
     db_session.commit()
 
-    with patch("app.api.routes.documents.process_request_documents") as mock_bg_task:
+    with patch("app.api.routes.documents.start_ocr_workflow", return_value=f"ocr-process-{req_id}") as mock_start_wf:
         resp = client.post(f"/api/requests/{req_id}/process", headers=headers)
         assert resp.status_code == 202
         assert resp.json()["status"] == "processing"
-        mock_bg_task.assert_called_once_with(uuid.UUID(req_id))
+        mock_start_wf.assert_called_once_with(uuid.UUID(req_id), terminate_existing=True)
+
+
+def test_process_endpoint_resets_status_when_temporal_unavailable(client, db_session):
+    """POST /api/requests/{id}/process rolls back to PENDING_UPLOAD and returns 503 if Temporal fails."""
+    token = get_customer_auth(client, email="temporal_down@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    create_resp = client.post(
+        "/api/requests/",
+        json={"request_type": "account_opening", "sub_type": "youth"},
+        headers=headers,
+    )
+    req_id = create_resp.json()["id"]
+
+    doc1 = Document(
+        request_id=uuid.UUID(req_id),
+        document_type=DocumentType.NATIONAL_ID_FRONT,
+        file_path="uploads/fake_front.jpg",
+        ocr_required=True,
+        ocr_completed=False,
+    )
+    doc2 = Document(
+        request_id=uuid.UUID(req_id),
+        document_type=DocumentType.NATIONAL_ID_BACK,
+        file_path="uploads/fake_back.jpg",
+        ocr_required=True,
+        ocr_completed=False,
+    )
+    db_session.add_all([doc1, doc2])
+    db_session.commit()
+
+    with patch("app.api.routes.documents.start_ocr_workflow", side_effect=RuntimeError("Temporal down")):
+        resp = client.post(f"/api/requests/{req_id}/process", headers=headers)
+        assert resp.status_code == 503
+
+    db_session.expire_all()
+    db_req = db_session.query(Request).filter(Request.id == uuid.UUID(req_id)).first()
+    assert db_req.status == RequestStatus.PENDING_UPLOAD
+
+
+def test_ocr_status_endpoint_before_and_during_processing(client, db_session):
+    """GET /api/requests/{id}/ocr-status returns per-document + Temporal workflow progress."""
+    from app.api.deps import create_access_token, get_password_hash
+
+    token = get_customer_auth(client, email="ocr_status_owner@example.com")
+    other_token = get_customer_auth(client, email="ocr_status_other@example.com")
+    headers = {"Authorization": f"Bearer {token}"}
+
+    emp = User(
+        name="OCR Status Employee",
+        email="ocr_status_emp@bank.com",
+        password_hash=get_password_hash("EmpPass123!"),
+        role=UserRole.EMPLOYEE,
+    )
+    db_session.add(emp)
+    db_session.commit()
+    db_session.refresh(emp)
+    emp_token = create_access_token({"sub": str(emp.id), "email": emp.email, "role": emp.role.value})
+
+    create_resp = client.post(
+        "/api/requests/",
+        json={"request_type": "account_opening", "sub_type": "individual"},
+        headers=headers,
+    )
+    req_id = create_resp.json()["id"]
+
+    doc1 = Document(
+        request_id=uuid.UUID(req_id),
+        document_type=DocumentType.NATIONAL_ID_FRONT,
+        file_path="uploads/f.jpg",
+        ocr_required=True,
+        ocr_completed=False,
+    )
+    doc2 = Document(
+        request_id=uuid.UUID(req_id),
+        document_type=DocumentType.NATIONAL_ID_BACK,
+        file_path="uploads/b.jpg",
+        ocr_required=True,
+        ocr_completed=False,
+    )
+    doc3 = Document(
+        request_id=uuid.UUID(req_id),
+        document_type=DocumentType.PROOF_OF_INCOME,
+        file_path="uploads/inc.jpg",
+        ocr_required=False,
+        ocr_completed=False,
+    )
+    db_session.add_all([doc1, doc2, doc3])
+    db_session.commit()
+    db_session.refresh(doc1)
+    db_session.refresh(doc2)
+    db_session.refresh(doc3)
+
+    # 1. Before /process is started
+    with patch("app.api.routes.documents.get_ocr_workflow_status", return_value=None):
+        resp = client.get(f"/api/requests/{req_id}/ocr-status", headers=headers)
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["workflow_status"] == "not_started"
+        assert data["total_ocr_documents"] == 2
+        assert data["completed_ocr_documents"] == 0
+        assert data["pending_ocr_documents"] == 2
+        statuses = {item["document_id"]: item["ocr_status"] for item in data["documents"]}
+        assert statuses[str(doc1.id)] == "pending"
+        assert statuses[str(doc2.id)] == "pending"
+        assert statuses[str(doc3.id)] == "not_required"
+
+    # 2. While Temporal workflow is running on doc2 after doc1 completed
+    req = db_session.query(Request).filter(Request.id == uuid.UUID(req_id)).first()
+    req.status = RequestStatus.PROCESSING
+    doc1.ocr_completed = True
+    db_session.commit()
+
+    running_info = {
+        "workflow_id": f"ocr-process-{req_id}",
+        "run_id": "run-abc",
+        "workflow_status": "running",
+        "stage": "processing_documents",
+        "current_document_id": str(doc2.id),
+        "current_document_type": "national_id_back",
+        "current_step": "extracting_raw_text",
+        "failed_documents": {},
+    }
+    with patch("app.api.routes.documents.get_ocr_workflow_status", return_value=running_info):
+        resp = client.get(f"/api/requests/{req_id}/ocr-status", headers=headers)
+        assert resp.status_code == 200
+        data = resp.json()
+        assert data["workflow_status"] == "running"
+        assert data["run_id"] == "run-abc"
+        assert data["current_document_id"] == str(doc2.id)
+        assert data["current_step"] == "extracting_raw_text"
+        assert data["completed_ocr_documents"] == 1
+        assert data["pending_ocr_documents"] == 1
+        statuses = {item["document_id"]: item["ocr_status"] for item in data["documents"]}
+        assert statuses[str(doc1.id)] == "completed"
+        assert statuses[str(doc2.id)] == "extracting_raw_text"
+        assert statuses[str(doc3.id)] == "not_required"
+
+        # Employee can also inspect OCR status
+        emp_resp = client.get(
+            f"/api/requests/{req_id}/ocr-status",
+            headers={"Authorization": f"Bearer {emp_token}"},
+        )
+        assert emp_resp.status_code == 200
+
+    # 3. Other customer cannot inspect OCR status
+    other_resp = client.get(
+        f"/api/requests/{req_id}/ocr-status",
+        headers={"Authorization": f"Bearer {other_token}"},
+    )
+    assert other_resp.status_code == 404
