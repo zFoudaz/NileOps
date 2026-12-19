@@ -56,6 +56,78 @@ def test_get_verifier_llm_explicit_override():
             assert llm == mock_chat_openai_cls.return_value
 
 
+def test_get_verifier_llm_uses_verifier_api_key_over_ocr_and_openai_keys():
+    mock_chat_openai_cls = MagicMock()
+    with patch.dict("sys.modules", {"langchain_openai": MagicMock(ChatOpenAI=mock_chat_openai_cls)}):
+        with patch("app.services.llm.factory.settings") as mock_settings:
+            mock_settings.VERIFIER_PROVIDER = "openai"
+            mock_settings.VERIFIER_MODEL = "qwen4-vl-max"
+            mock_settings.VERIFIER_BASE_URL = "https://vlm.example.com/v1"
+            mock_settings.VERIFIER_API_KEY = "sk-verifier-only"
+            mock_settings.OCR_PROVIDER = "openai"
+            mock_settings.OCR_MODEL = "ocr-model"
+            mock_settings.OCR_BASE_URL = "https://ocr.example.com/v1"
+            mock_settings.OCR_API_KEY = "sk-ocr"
+            mock_settings.OPENAI_API_KEY = "sk-shared"
+            mock_settings.OPENAI_BASE_URL = ""
+
+            get_verifier_llm()
+            mock_chat_openai_cls.assert_called_once_with(
+                model="qwen4-vl-max",
+                api_key="sk-verifier-only",
+                base_url="https://vlm.example.com/v1",
+                temperature=0.0,
+            )
+
+
+def test_get_verifier_llm_inherits_ocr_api_key_when_verifier_settings_empty():
+    mock_chat_openai_cls = MagicMock()
+    with patch.dict("sys.modules", {"langchain_openai": MagicMock(ChatOpenAI=mock_chat_openai_cls)}):
+        with patch("app.services.llm.factory.settings") as mock_settings:
+            mock_settings.VERIFIER_PROVIDER = ""
+            mock_settings.VERIFIER_MODEL = ""
+            mock_settings.VERIFIER_BASE_URL = ""
+            mock_settings.VERIFIER_API_KEY = ""
+            mock_settings.OCR_PROVIDER = "openai"
+            mock_settings.OCR_MODEL = "ocr-vlm"
+            mock_settings.OCR_BASE_URL = "https://ocr.example.com/v1"
+            mock_settings.OCR_API_KEY = "sk-ocr"
+            mock_settings.OPENAI_API_KEY = "sk-shared"
+            mock_settings.OPENAI_BASE_URL = ""
+
+            get_verifier_llm()
+            mock_chat_openai_cls.assert_called_once_with(
+                model="ocr-vlm",
+                api_key="sk-ocr",
+                base_url="https://ocr.example.com/v1",
+                temperature=0.0,
+            )
+
+
+def test_get_verifier_llm_does_not_leak_ocr_api_key_when_base_url_overridden():
+    mock_chat_openai_cls = MagicMock()
+    with patch.dict("sys.modules", {"langchain_openai": MagicMock(ChatOpenAI=mock_chat_openai_cls)}):
+        with patch("app.services.llm.factory.settings") as mock_settings:
+            mock_settings.VERIFIER_PROVIDER = ""
+            mock_settings.VERIFIER_MODEL = "vlm-other"
+            mock_settings.VERIFIER_BASE_URL = "https://other-provider.example.com/v1"
+            mock_settings.VERIFIER_API_KEY = ""
+            mock_settings.OCR_PROVIDER = "openai"
+            mock_settings.OCR_MODEL = "ocr-vlm"
+            mock_settings.OCR_BASE_URL = "https://ocr.example.com/v1"
+            mock_settings.OCR_API_KEY = "sk-ocr"
+            mock_settings.OPENAI_API_KEY = "sk-shared"
+            mock_settings.OPENAI_BASE_URL = ""
+
+            get_verifier_llm()
+            mock_chat_openai_cls.assert_called_once_with(
+                model="vlm-other",
+                api_key="sk-shared",
+                base_url="https://other-provider.example.com/v1",
+                temperature=0.0,
+            )
+
+
 def test_normalize_arabic_handles_diacritics_alef_teh_alef_maqsura_and_digits():
     raw = "  أَحْمَدُ   إِبْرَاهِيم  مُصْطَفَى  ١٢٣  "
     assert normalize_arabic(raw) == "احمد ابراهيم مصطفي 123"

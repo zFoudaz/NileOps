@@ -5,6 +5,7 @@ from langchain_ollama import ChatOllama
 from app.config import settings
 from app.services.llm.factory import (
     create_chat_model,
+    get_chat_llm,
     get_llm,
     get_ocr_llm,
     get_parser_llm,
@@ -95,3 +96,85 @@ def test_openai_provider_custom_base_url():
             base_url="https://api.groq.com/openai/v1",
         )
         assert llm == mock_chat_openai_cls.return_value
+
+
+def test_role_llms_use_dedicated_api_keys_independently():
+    """Verify get_ocr_llm, get_parser_llm, and get_chat_llm each pass their own API key and base_url."""
+    mock_chat_openai_cls = MagicMock()
+    with patch.dict("sys.modules", {"langchain_openai": MagicMock(ChatOpenAI=mock_chat_openai_cls)}):
+        with patch("app.services.llm.factory.settings") as mock_settings:
+            mock_settings.OPENAI_API_KEY = "sk-shared-fallback"
+            mock_settings.OPENAI_BASE_URL = ""
+
+            mock_settings.OCR_PROVIDER = "openai"
+            mock_settings.OCR_MODEL = "ocr-vlm"
+            mock_settings.OCR_BASE_URL = "https://ocr.example.com/v1"
+            mock_settings.OCR_API_KEY = "sk-ocr"
+
+            mock_settings.PARSER_PROVIDER = "openai"
+            mock_settings.PARSER_MODEL = "parser-llm"
+            mock_settings.PARSER_BASE_URL = "https://parser.example.com/v1"
+            mock_settings.PARSER_API_KEY = "sk-parser"
+
+            mock_settings.CHAT_PROVIDER = "openai"
+            mock_settings.CHAT_MODEL = "chat-llm"
+            mock_settings.CHAT_BASE_URL = "https://chat.example.com/v1"
+            mock_settings.CHAT_API_KEY = "sk-chat"
+
+            get_ocr_llm()
+            get_parser_llm()
+            get_chat_llm()
+
+            assert mock_chat_openai_cls.call_count == 3
+            mock_chat_openai_cls.assert_any_call(
+                model="ocr-vlm",
+                api_key="sk-ocr",
+                base_url="https://ocr.example.com/v1",
+            )
+            mock_chat_openai_cls.assert_any_call(
+                model="parser-llm",
+                api_key="sk-parser",
+                base_url="https://parser.example.com/v1",
+            )
+            mock_chat_openai_cls.assert_any_call(
+                model="chat-llm",
+                api_key="sk-chat",
+                base_url="https://chat.example.com/v1",
+                temperature=0.2,
+            )
+
+
+def test_role_llm_falls_back_to_openai_api_key_when_dedicated_key_empty():
+    """Verify role helpers fall back to OPENAI_API_KEY when their dedicated *_API_KEY is empty."""
+    mock_chat_openai_cls = MagicMock()
+    with patch.dict("sys.modules", {"langchain_openai": MagicMock(ChatOpenAI=mock_chat_openai_cls)}):
+        with patch("app.services.llm.factory.settings") as mock_settings:
+            mock_settings.PARSER_PROVIDER = "openai"
+            mock_settings.PARSER_MODEL = "parser-llm"
+            mock_settings.PARSER_BASE_URL = "https://parser.example.com/v1"
+            mock_settings.PARSER_API_KEY = ""
+            mock_settings.OPENAI_API_KEY = "sk-shared-fallback"
+            mock_settings.OPENAI_BASE_URL = ""
+
+            get_parser_llm()
+            mock_chat_openai_cls.assert_called_once_with(
+                model="parser-llm",
+                api_key="sk-shared-fallback",
+                base_url="https://parser.example.com/v1",
+            )
+
+
+def test_ollama_provider_ignores_configured_api_key():
+    """Verify setting OCR_API_KEY does not leak api_key into ChatOllama when provider is ollama."""
+    with patch("app.services.llm.factory.settings") as mock_settings:
+        mock_settings.OCR_PROVIDER = "ollama"
+        mock_settings.OCR_MODEL = "qwen3.5:4b"
+        mock_settings.OCR_BASE_URL = ""
+        mock_settings.OCR_API_KEY = "sk-unused"
+        mock_settings.OLLAMA_BASE_URL = "http://localhost:11434"
+        mock_settings.LLM_TIMEOUT_SECONDS = 120
+
+        llm = get_ocr_llm()
+        assert isinstance(llm, ChatOllama)
+        assert llm.model == "qwen3.5:4b"
+        assert llm.base_url == "http://localhost:11434"

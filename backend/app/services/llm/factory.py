@@ -8,6 +8,10 @@ from app.config import settings
 logger = logging.getLogger(__name__)
 
 
+def _clean_str(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
 def create_chat_model(provider: str, model_name: str, **kwargs: Any) -> BaseChatModel:
     """
     Factory function to instantiate a LangChain BaseChatModel based on provider and model_name.
@@ -19,7 +23,8 @@ def create_chat_model(provider: str, model_name: str, **kwargs: Any) -> BaseChat
     provider_clean = (provider or "").strip().lower()
 
     if provider_clean == "ollama":
-        base_url = kwargs.pop("base_url", None) or settings.OLLAMA_BASE_URL
+        kwargs.pop("api_key", None)
+        base_url = _clean_str(kwargs.pop("base_url", None)) or settings.OLLAMA_BASE_URL
         client_kwargs = dict(kwargs.pop("client_kwargs", None) or {})
         default_timeout = getattr(settings, "LLM_TIMEOUT_SECONDS", None)
         if "timeout" not in client_kwargs and isinstance(default_timeout, (int, float)) and default_timeout > 0:
@@ -39,13 +44,13 @@ def create_chat_model(provider: str, model_name: str, **kwargs: Any) -> BaseChat
                 "OpenAI provider requested but `langchain-openai` is not installed. "
                 "Install it using `pip install langchain-openai`."
             ) from exc
-        api_key = kwargs.pop("api_key", None) or getattr(settings, "OPENAI_API_KEY", None) or None
-        base_url = kwargs.pop("base_url", None) or getattr(settings, "OPENAI_BASE_URL", None) or None
+        api_key = _clean_str(kwargs.pop("api_key", None)) or _clean_str(getattr(settings, "OPENAI_API_KEY", None)) or None
+        base_url = _clean_str(kwargs.pop("base_url", None)) or _clean_str(getattr(settings, "OPENAI_BASE_URL", None)) or None
 
         init_kwargs = dict(kwargs)
-        if api_key and isinstance(api_key, str) and api_key.strip():
+        if api_key:
             init_kwargs["api_key"] = api_key
-        if base_url and isinstance(base_url, str) and base_url.strip():
+        if base_url:
             init_kwargs["base_url"] = base_url
 
         return ChatOpenAI(model=model_name, **init_kwargs)
@@ -56,53 +61,74 @@ def create_chat_model(provider: str, model_name: str, **kwargs: Any) -> BaseChat
 get_llm = create_chat_model
 
 
+def _apply_role_overrides(role_prefix: str, kwargs: dict[str, Any]) -> None:
+    base_url = _clean_str(kwargs.pop("base_url", None)) or _clean_str(
+        getattr(settings, f"{role_prefix}_BASE_URL", None)
+    )
+    if base_url:
+        kwargs["base_url"] = base_url
+
+    api_key = _clean_str(kwargs.pop("api_key", None)) or _clean_str(
+        getattr(settings, f"{role_prefix}_API_KEY", None)
+    )
+    if api_key:
+        kwargs["api_key"] = api_key
+
+
 def get_ocr_llm(**kwargs: Any) -> BaseChatModel:
     """Instantiate the chat model configured for OCR processing."""
-    base_url = kwargs.pop("base_url", None) or getattr(settings, "OCR_BASE_URL", None)
-    if base_url and isinstance(base_url, str):
-        kwargs["base_url"] = base_url
+    _apply_role_overrides("OCR", kwargs)
     return create_chat_model(settings.OCR_PROVIDER, settings.OCR_MODEL, **kwargs)
 
 
 def get_parser_llm(**kwargs: Any) -> BaseChatModel:
     """Instantiate the chat model configured for document parsing."""
-    base_url = kwargs.pop("base_url", None) or getattr(settings, "PARSER_BASE_URL", None)
-    if base_url and isinstance(base_url, str):
-        kwargs["base_url"] = base_url
+    _apply_role_overrides("PARSER", kwargs)
     return create_chat_model(settings.PARSER_PROVIDER, settings.PARSER_MODEL, **kwargs)
 
 
 def get_chat_llm(**kwargs: Any) -> BaseChatModel:
     """Instantiate the chat model configured for the customer Agentic RAG assistant."""
-    base_url = kwargs.pop("base_url", None) or getattr(settings, "CHAT_BASE_URL", None)
-    if base_url and isinstance(base_url, str) and base_url.strip():
-        kwargs["base_url"] = base_url
+    _apply_role_overrides("CHAT", kwargs)
     kwargs.setdefault("temperature", 0.2)
     return create_chat_model(settings.CHAT_PROVIDER, settings.CHAT_MODEL, **kwargs)
 
 
-def _resolve_verifier_config() -> tuple[str, str, str]:
-    provider = (getattr(settings, "VERIFIER_PROVIDER", "") or "").strip() or settings.OCR_PROVIDER
-    model = (getattr(settings, "VERIFIER_MODEL", "") or "").strip() or settings.OCR_MODEL
-    base_url = (
-        (getattr(settings, "VERIFIER_BASE_URL", "") or "").strip()
-        or (getattr(settings, "OCR_BASE_URL", "") or "").strip()
+def _resolve_verifier_config() -> tuple[str, str, str, str]:
+    explicit_provider = _clean_str(getattr(settings, "VERIFIER_PROVIDER", ""))
+    explicit_base_url = _clean_str(getattr(settings, "VERIFIER_BASE_URL", ""))
+    explicit_api_key = _clean_str(getattr(settings, "VERIFIER_API_KEY", ""))
+
+    provider = explicit_provider or settings.OCR_PROVIDER
+    model = _clean_str(getattr(settings, "VERIFIER_MODEL", "")) or settings.OCR_MODEL
+    base_url = explicit_base_url or _clean_str(getattr(settings, "OCR_BASE_URL", ""))
+
+    inherits_ocr_endpoint = (
+        not explicit_base_url
+        and (
+            not explicit_provider
+            or explicit_provider.lower() == (settings.OCR_PROVIDER or "").strip().lower()
+        )
     )
-    return provider, model, base_url
+    api_key = explicit_api_key or (_clean_str(getattr(settings, "OCR_API_KEY", "")) if inherits_ocr_endpoint else "")
+    return provider, model, base_url, api_key
 
 
 def get_verifier_model_name() -> str:
     """Return '<provider>:<model>' identifier for the active document verification VLM."""
-    provider, model, _ = _resolve_verifier_config()
+    provider, model, _, _ = _resolve_verifier_config()
     return f"{provider}:{model}"
 
 
 def get_verifier_llm(**kwargs: Any) -> BaseChatModel:
     """Instantiate the VLM configured for document verification (defaults to OCR VLM)."""
-    provider, model, default_base_url = _resolve_verifier_config()
-    base_url = kwargs.pop("base_url", None) or default_base_url or None
-    if base_url and isinstance(base_url, str) and base_url.strip():
-        kwargs["base_url"] = base_url.strip()
+    provider, model, default_base_url, default_api_key = _resolve_verifier_config()
+    base_url = _clean_str(kwargs.pop("base_url", None)) or default_base_url
+    if base_url:
+        kwargs["base_url"] = base_url
+    api_key = _clean_str(kwargs.pop("api_key", None)) or default_api_key
+    if api_key:
+        kwargs["api_key"] = api_key
     kwargs.setdefault("temperature", 0.0)
     return create_chat_model(provider, model, **kwargs)
 
