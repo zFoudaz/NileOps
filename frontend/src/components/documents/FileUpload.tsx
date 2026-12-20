@@ -5,7 +5,7 @@ import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
 import type { Document, DocumentType } from '@/types';
 import { cn } from '@/lib/utils';
-import { resolveImageUrl } from '@/lib/api';
+import { AuthenticatedImage } from '@/components/documents/AuthenticatedImage';
 
 interface FileUploadProps {
   documentType: DocumentType;
@@ -125,7 +125,7 @@ export const FileUpload: React.FC<FileUploadProps> = ({
 
   const isUploaded = Boolean(existingDoc || (localPreviewUrl && !errorMessage && !isUploading));
   const existingImageUrl = existingDoc
-    ? resolveImageUrl(existingDoc.image_url || existingDoc.file_path)
+    ? existingDoc.image_url || existingDoc.file_path
     : null;
   const previewImage = localPreviewUrl || existingImageUrl;
 
@@ -168,7 +168,7 @@ export const FileUpload: React.FC<FileUploadProps> = ({
             className="h-20 w-32 shrink-0 cursor-pointer overflow-hidden rounded-[8px] border border-[var(--line)] bg-white"
             onClick={() => setShowModal(true)}
           >
-            <img src={previewImage} alt={label} className="h-full w-full object-cover" />
+            <AuthenticatedImage src={previewImage} alt={label} className="h-full w-full object-cover" />
           </div>
 
           <div className="flex-1 min-w-0 text-center sm:text-right">
@@ -251,7 +251,7 @@ export const FileUpload: React.FC<FileUploadProps> = ({
               </Button>
             </div>
             <div className="overflow-auto mt-3 flex items-center justify-center max-h-[75vh]">
-              <img
+              <AuthenticatedImage
                 src={previewImage}
                 alt={label}
                 className="max-h-[75vh] w-auto rounded-[10px] object-contain"

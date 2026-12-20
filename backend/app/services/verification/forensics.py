@@ -1,7 +1,9 @@
-from pathlib import Path
+import io
 from typing import Any
 
 from PIL import Image, ImageFilter, ImageStat
+
+from app.utils.file_storage import read_document_bytes
 
 SUSPICIOUS_EDITORS = (
     "photoshop",
@@ -35,8 +37,9 @@ def _check(name: str, status: str, reason: str, evidence: dict[str, Any] | None 
 
 def run_image_forensics_check(file_path: str) -> dict[str, Any]:
     """Run deterministic Pillow forensics (integrity, dimensions, editor metadata, sharpness)."""
-    path = Path(file_path)
-    if not path.is_file():
+    try:
+        image_bytes = read_document_bytes(file_path)
+    except FileNotFoundError:
         return {
             "passed": False,
             "checks": [
@@ -46,7 +49,7 @@ def run_image_forensics_check(file_path: str) -> dict[str, Any]:
         }
 
     try:
-        with Image.open(path) as img:
+        with Image.open(io.BytesIO(image_bytes)) as img:
             img.load()
             width, height = img.size
             img_format = img.format or "unknown"

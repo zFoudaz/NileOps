@@ -15,7 +15,7 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import type { Document } from '@/types';
 import { DOCUMENT_TYPE_LABELS } from '@/lib/constants';
-import { resolveImageUrl } from '@/lib/api';
+import { AuthenticatedImage } from '@/components/documents/AuthenticatedImage';
 import { cn } from '@/lib/utils';
 
 export interface DocumentViewerProps {
@@ -163,7 +163,6 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
   }, [isFullscreen, resetTransform, docList.length, handleNextDoc, handlePrevDoc]);
 
   const rawUrl = currentDoc ? currentDoc.image_url || currentDoc.file_path : '';
-  const resolvedUrl = rawUrl ? resolveImageUrl(rawUrl) : '';
   const hasError = currentDoc ? imageErrors[currentDoc.id] : true;
   const docLabel = currentDoc
     ? DOCUMENT_TYPE_LABELS[currentDoc.document_type] || currentDoc.document_type
@@ -321,7 +320,7 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
           </>
         )}
 
-        {!currentDoc || !resolvedUrl ? (
+        {!currentDoc || !rawUrl ? (
           <div className="p-8 text-center text-[var(--mut)] text-sm">لا يوجد مستند للعرض</div>
         ) : hasError ? (
           <div className="p-8 text-center text-sm">
@@ -335,14 +334,6 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
               >
                 إعادة المحاولة
               </Button>
-              <a
-                href={resolvedUrl}
-                target="_blank"
-                rel="noreferrer"
-                className="text-[var(--teal)] font-semibold underline text-[13px]"
-              >
-                فتح في نافذة جديدة
-              </a>
             </div>
           </div>
         ) : (
@@ -353,8 +344,8 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
               transformOrigin: 'center center',
             }}
           >
-            <img
-              src={resolvedUrl}
+            <AuthenticatedImage
+              src={rawUrl}
               alt={docLabel}
               draggable={false}
               onError={() =>
@@ -382,7 +373,6 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
               const isSelected = doc.id === currentDoc?.id;
               const title = DOCUMENT_TYPE_LABELS[doc.document_type] || doc.document_type;
               const url = doc.image_url || doc.file_path;
-              const previewUrl = url ? resolveImageUrl(url) : '';
 
               return (
                 <button
@@ -398,9 +388,9 @@ export const DocumentViewer: React.FC<DocumentViewerProps> = ({
                   )}
                 >
                   <div className="h-9 w-9 rounded-[6px] bg-[var(--bg)] overflow-hidden flex items-center justify-center shrink-0 border border-[var(--line)]">
-                    {previewUrl && !imageErrors[doc.id] ? (
-                      <img
-                        src={previewUrl}
+                    {url && !imageErrors[doc.id] ? (
+                      <AuthenticatedImage
+                        src={url}
                         alt={title}
                         className="h-full w-full object-cover"
                         onError={() => setImageErrors((prev) => ({ ...prev, [doc.id]: true }))}

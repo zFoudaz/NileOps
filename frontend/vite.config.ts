@@ -16,7 +16,6 @@ export default defineConfig({
   },
   server: {
     proxy: {
-      '/uploads': 'http://localhost:8000',
       '/api': 'http://localhost:8000',
     },
   },

@@ -16,7 +16,8 @@ import {
   DOCUMENT_TYPE_LABELS,
   REQUEST_TYPE_LABELS,
 } from '@/lib/constants';
-import api, { resolveImageUrl } from '@/lib/api';
+import api from '@/lib/api';
+import { AuthenticatedImage } from '@/components/documents/AuthenticatedImage';
 
 interface TimelineStep {
   step: number;
@@ -350,7 +351,7 @@ export const RequestStatusPage: React.FC = () => {
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
             {request.documents.map((doc) => {
               const rawUrl = doc.image_url || doc.file_path;
-              const imgUrl = rawUrl ? resolveImageUrl(rawUrl) : null;
+              const imgUrl = rawUrl || null;
               const label = DOCUMENT_TYPE_LABELS[doc.document_type] || doc.document_type;
               return (
                 <div
@@ -363,7 +364,7 @@ export const RequestStatusPage: React.FC = () => {
                       onClick={() => setPreviewImage(imgUrl)}
                       className="h-32 rounded-[8px] border border-[var(--line)] bg-white overflow-hidden cursor-pointer"
                     >
-                      <img src={imgUrl} alt={label} className="h-full w-full object-cover" />
+                      <AuthenticatedImage src={imgUrl} alt={label} className="h-full w-full object-cover" />
                     </div>
                   )}
                 </div>
@@ -390,7 +391,7 @@ export const RequestStatusPage: React.FC = () => {
               </Button>
             </div>
             <div className="overflow-auto mt-3 flex items-center justify-center max-h-[75vh]">
-              <img src={previewImage} alt="المستند" className="max-h-[75vh] w-auto rounded-[10px] object-contain" />
+              <AuthenticatedImage src={previewImage} alt="المستند" className="max-h-[75vh] w-auto rounded-[10px] object-contain" />
             </div>
           </div>
         </div>

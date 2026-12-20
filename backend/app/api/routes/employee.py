@@ -67,8 +67,7 @@ def _to_employee_response(
 
     docs = []
     for d in req.documents:
-        norm_path = d.file_path.replace("\\", "/") if d.file_path else ""
-        img_url = f"/{norm_path}" if norm_path and not norm_path.startswith("/") else norm_path
+        img_url = f"/api/documents/{d.id}/content"
         docs.append(
             DocumentResponse(
                 id=d.id,

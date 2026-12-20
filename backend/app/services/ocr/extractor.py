@@ -3,7 +3,6 @@ from datetime import datetime, timezone
 import json
 import logging
 import mimetypes
-from pathlib import Path
 from typing import Any, Dict, Iterable, Optional, Set, Union
 from uuid import UUID
 
@@ -19,6 +18,7 @@ from app.services.llm.factory import get_ocr_llm, get_parser_llm
 from app.services.ocr.prompts import get_ocr_prompt, get_parser_prompt
 from app.services.validation.business_rules import compute_auto_decision
 from app.services.validation.cross_validator import validate_request
+from app.utils.file_storage import read_document_bytes
 
 logger = logging.getLogger(__name__)
 _ACTIVE_PROCESSING_IDS: Set[UUID] = set()
@@ -130,17 +130,17 @@ def _parse_llm_json(raw_text: str) -> Dict[str, Any]:
 
 def extract_raw_text(image_path: str, document_type: Union[DocumentType, str]) -> str:
     """Stage 1: Transcribe raw text verbatim from a document image using Vision LLM."""
-    path = Path(image_path)
-    if not path.is_file():
+    try:
+        image_bytes = read_document_bytes(image_path)
+    except FileNotFoundError:
         logger.error("Image file does not exist: %s", image_path)
-        raise FileNotFoundError(f"Image file does not exist: {image_path}")
+        raise
 
     prompt = get_ocr_prompt(document_type)
     if not prompt:
         logger.warning("No OCR prompt found for document type %s", document_type)
         return ""
 
-    image_bytes = path.read_bytes()
     b64_image = base64.b64encode(image_bytes).decode("utf-8")
     mime_type = mimetypes.guess_type(image_path)[0] or "image/jpeg"
 

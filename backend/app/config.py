@@ -40,6 +40,14 @@ class Settings(BaseSettings):
     LLM_TIMEOUT_SECONDS: int = 120
     PROCESSING_TIMEOUT_SECONDS: int = 300
     UPLOAD_DIR: str = "uploads"
+    STORAGE_BACKEND: str = "local"  # "local" | "s3"
+    S3_ENDPOINT_URL: str = ""
+    S3_REGION: str = "us-east-1"
+    S3_BUCKET_NAME: str = "nileops-documents"
+    S3_ACCESS_KEY_ID: str = ""
+    S3_SECRET_ACCESS_KEY: str = ""
+    S3_USE_PATH_STYLE: bool = True
+    S3_AUTO_CREATE_BUCKET: bool = True
     TEMPORAL_ADDRESS: str = "localhost:7233"
     TEMPORAL_NAMESPACE: str = "default"
     TEMPORAL_TASK_QUEUE: str = "nileops-ocr"

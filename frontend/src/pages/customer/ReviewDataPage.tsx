@@ -11,7 +11,8 @@ import { useRequests } from '@/hooks/useRequests';
 import { useToast } from '@/hooks/useToast';
 import type { ExtractedDataResponse, DocumentExtractedData } from '@/types';
 import { DOCUMENT_TYPE_LABELS } from '@/lib/constants';
-import api, { resolveImageUrl } from '@/lib/api';
+import api from '@/lib/api';
+import { AuthenticatedImage } from '@/components/documents/AuthenticatedImage';
 import { cn } from '@/lib/utils';
 
 export const ReviewDataPage: React.FC = () => {
@@ -181,7 +182,7 @@ export const ReviewDataPage: React.FC = () => {
   const activeDoc: DocumentExtractedData | undefined =
     documents.find((d) => (d.document_id || d.id) === activeDocId) || documents[0];
   const rawImgUrl = activeDoc ? activeDoc.image_url || activeDoc.file_path : null;
-  const activeImgUrl = rawImgUrl ? resolveImageUrl(rawImgUrl) : null;
+  const activeImgUrl = rawImgUrl || null;
   const activeDocLabel = activeDoc
     ? DOCUMENT_TYPE_LABELS[activeDoc.document_type] || activeDoc.document_type
     : 'المستند';
@@ -282,7 +283,7 @@ export const ReviewDataPage: React.FC = () => {
                 className="rounded-[12px] border border-[var(--line)] bg-[var(--bg)] overflow-hidden flex items-center justify-center transition-all duration-200"
                 style={{ minHeight: zoomed ? 380 : 220 }}
               >
-                <img
+                <AuthenticatedImage
                   src={activeImgUrl}
                   alt={activeDocLabel}
                   className="w-full object-contain transition-all duration-200"

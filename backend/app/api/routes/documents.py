@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 import logging
 from typing import List, Optional
 import uuid
-from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Response, UploadFile, status
 from sqlalchemy.orm import Session
 from temporalio.exceptions import WorkflowAlreadyStartedError
 
@@ -20,9 +20,14 @@ from app.temporal.client import (
     ocr_workflow_id,
     start_ocr_workflow,
 )
-from app.utils.file_storage import save_upload
+from app.utils.file_storage import (
+    guess_document_content_type,
+    read_document_bytes,
+    save_upload,
+)
 
 router = APIRouter()
+content_router = APIRouter()
 logger = logging.getLogger(__name__)
 
 
@@ -286,5 +291,62 @@ def get_request_ocr_status(
         started_at=(temporal_info or {}).get("started_at"),
         closed_at=(temporal_info or {}).get("closed_at"),
         documents=doc_items,
+    )
+
+
+@content_router.get(
+    "/{document_id}/content",
+    summary="Fetch document image content",
+)
+@content_router.get(
+    "/{document_id}/content/",
+    include_in_schema=False,
+)
+def get_document_content(
+    document_id: uuid.UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> Response:
+    doc = db.query(Document).filter(Document.id == document_id).first()
+    if not doc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document not found",
+        )
+
+    user_role = (
+        current_user.role.value.lower()
+        if hasattr(current_user.role, "value")
+        else str(current_user.role).lower()
+    )
+    if user_role == UserRole.CUSTOMER.value:
+        req = doc.request
+        if not req or req.customer_id != current_user.id:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Document not found",
+            )
+    elif user_role != UserRole.EMPLOYEE.value:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied",
+        )
+
+    try:
+        content = read_document_bytes(doc.file_path)
+    except FileNotFoundError:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Document file not found",
+        )
+
+    media_type = guess_document_content_type(doc.file_path)
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={
+            "Cache-Control": "private, max-age=3600",
+            "X-Content-Type-Options": "nosniff",
+        },
     )
 

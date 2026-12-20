@@ -1,12 +1,9 @@
-import shutil
 import uuid
-from pathlib import Path
 from typing import List
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
 from sqlalchemy.orm import Session
 
 from app.api.deps import get_current_user, get_db, require_role
-from app.config import settings
 from app.models.document import Document
 from app.models.enums import RequestStatus, UserRole
 from app.models.request import Request
@@ -32,6 +29,7 @@ from app.services.verification.service import (
     enqueue_request_verifications,
     verify_request_documents,
 )
+from app.utils.file_storage import delete_request_documents
 
 router = APIRouter()
 
@@ -197,8 +195,7 @@ def get_extracted_data(
             fields.append(ExtractedFieldInfo(name=key, value=val, editable=editable))
             editable_flags[key] = editable
 
-        norm_path = doc.file_path.replace("\\", "/") if doc.file_path else ""
-        img_url = f"/{norm_path}" if norm_path and not norm_path.startswith("/") else norm_path
+        img_url = f"/api/documents/{doc.id}/content"
 
         doc_responses.append(
             DocumentExtractedData(
@@ -365,10 +362,8 @@ def delete_request(
             detail="Cannot delete request while it is processing",
         )
 
-    # Clean up uploaded physical files for this request
-    upload_dir = Path(settings.UPLOAD_DIR) / str(req.id)
-    if upload_dir.exists() and upload_dir.is_dir():
-        shutil.rmtree(upload_dir, ignore_errors=True)
+    # Clean up stored document files for this request
+    delete_request_documents(req.id)
 
     db.delete(req)
     db.commit()

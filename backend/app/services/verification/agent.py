@@ -4,7 +4,6 @@ from datetime import date
 import json
 import logging
 import mimetypes
-from pathlib import Path
 import re
 from typing import Any, Optional
 
@@ -23,6 +22,7 @@ from app.services.verification.prompts import (
 )
 from app.services.verification.rules import evaluate_visual_assessment
 from app.services.verification.tools import VerificationState, build_verification_tools
+from app.utils.file_storage import read_document_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -203,8 +203,9 @@ def run_document_verification_agent(
         if hasattr(request.request_type, "value")
         else str(request.request_type)
     )
-    path = Path(document.file_path)
-    if not path.is_file():
+    try:
+        image_bytes = read_document_bytes(document.file_path)
+    except FileNotFoundError:
         tool_map["run_image_forensics"].invoke({})
         checks = state.all_checks()
         summary = _build_fallback_summary_ar(
@@ -227,7 +228,7 @@ def run_document_verification_agent(
             model_name=model_name,
         )
 
-    b64_image = base64.b64encode(path.read_bytes()).decode("utf-8")
+    b64_image = base64.b64encode(image_bytes).decode("utf-8")
     mime_type = mimetypes.guess_type(document.file_path)[0] or "image/jpeg"
     user_prompt = build_verification_user_prompt(
         document_type=document.document_type,

@@ -21,9 +21,8 @@ class DocumentResponse(BaseModel):
 
     @model_validator(mode="after")
     def populate_image_url(self) -> "DocumentResponse":
-        if not self.image_url and self.file_path:
-            norm_path = self.file_path.replace("\\", "/")
-            self.image_url = f"/{norm_path}" if not norm_path.startswith("/") else norm_path
+        if not self.image_url and self.id:
+            self.image_url = f"/api/documents/{self.id}/content"
         return self
 
 
