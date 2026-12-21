@@ -1,5 +1,6 @@
 import logging
 from typing import Any
+from langchain_core.embeddings import Embeddings
 from langchain_core.language_models.chat_models import BaseChatModel
 from langchain_ollama import ChatOllama, OllamaEmbeddings
 
@@ -133,13 +134,49 @@ def get_verifier_llm(**kwargs: Any) -> BaseChatModel:
     return create_chat_model(provider, model, **kwargs)
 
 
-def get_embeddings(**kwargs: Any) -> OllamaEmbeddings:
-    """Instantiate the local Ollama embeddings model configured for RAG."""
-    model = kwargs.pop("model", None) or settings.EMBEDDING_MODEL
-    base_url = (
-        kwargs.pop("base_url", None)
-        or getattr(settings, "EMBEDDING_BASE_URL", None)
-        or settings.OLLAMA_BASE_URL
-    )
-    kwargs.setdefault("num_ctx", 2048)
-    return OllamaEmbeddings(model=model, base_url=base_url, **kwargs)
+def create_embeddings(provider: str, model_name: str, **kwargs: Any) -> Embeddings:
+    """
+    Factory function to instantiate a LangChain Embeddings client based on provider and model_name.
+
+    Supported providers:
+      - 'ollama': Uses OllamaEmbeddings with configured base_url.
+      - 'openai': Dynamically loads OpenAIEmbeddings from langchain_openai for OpenAI-compatible APIs.
+    """
+    provider_clean = (provider or "").strip().lower()
+
+    if provider_clean == "ollama":
+        kwargs.pop("api_key", None)
+        base_url = _clean_str(kwargs.pop("base_url", None)) or settings.OLLAMA_BASE_URL
+        kwargs.setdefault("num_ctx", 2048)
+        return OllamaEmbeddings(model=model_name, base_url=base_url, **kwargs)
+    elif provider_clean == "openai":
+        try:
+            from langchain_openai import OpenAIEmbeddings
+        except ImportError as exc:
+            raise ImportError(
+                "OpenAI provider requested but `langchain-openai` is not installed. "
+                "Install it using `pip install langchain-openai`."
+            ) from exc
+        api_key = _clean_str(kwargs.pop("api_key", None)) or _clean_str(getattr(settings, "OPENAI_API_KEY", None)) or None
+        base_url = _clean_str(kwargs.pop("base_url", None)) or _clean_str(getattr(settings, "OPENAI_BASE_URL", None)) or None
+
+        init_kwargs = dict(kwargs)
+        if api_key:
+            init_kwargs["api_key"] = api_key
+        if base_url:
+            init_kwargs["base_url"] = base_url
+        # Send raw strings so non-OpenAI compatible providers (Cloudflare, Gemini, OpenRouter, vLLM)
+        # do not reject tiktoken integer token ID arrays.
+        init_kwargs.setdefault("check_embedding_ctx_length", False)
+
+        return OpenAIEmbeddings(model=model_name, **init_kwargs)
+    else:
+        raise ValueError(f"Unsupported embedding provider: {provider}")
+
+
+def get_embeddings(**kwargs: Any) -> Embeddings:
+    """Instantiate the embeddings model configured for RAG."""
+    provider = _clean_str(kwargs.pop("provider", None)) or settings.EMBEDDING_PROVIDER
+    model = _clean_str(kwargs.pop("model", None)) or settings.EMBEDDING_MODEL
+    _apply_role_overrides("EMBEDDING", kwargs)
+    return create_embeddings(provider, model, **kwargs)

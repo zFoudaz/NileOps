@@ -1,11 +1,13 @@
 import pytest
 from unittest.mock import patch, MagicMock
-from langchain_ollama import ChatOllama
+from langchain_ollama import ChatOllama, OllamaEmbeddings
 
 from app.config import settings
 from app.services.llm.factory import (
     create_chat_model,
+    create_embeddings,
     get_chat_llm,
+    get_embeddings,
     get_llm,
     get_ocr_llm,
     get_parser_llm,
@@ -178,3 +180,68 @@ def test_ollama_provider_ignores_configured_api_key():
         assert isinstance(llm, ChatOllama)
         assert llm.model == "qwen3.5:4b"
         assert llm.base_url == "http://localhost:11434"
+
+
+def test_get_embeddings_ollama_default_ignores_api_key():
+    """Verify get_embeddings returns OllamaEmbeddings with num_ctx=2048 and ignores EMBEDDING_API_KEY."""
+    with patch("app.services.llm.factory.settings") as mock_settings:
+        mock_settings.EMBEDDING_PROVIDER = "ollama"
+        mock_settings.EMBEDDING_MODEL = "qwen3-embedding:0.6b"
+        mock_settings.EMBEDDING_BASE_URL = ""
+        mock_settings.EMBEDDING_API_KEY = "sk-unused"
+        mock_settings.OLLAMA_BASE_URL = "http://localhost:11434"
+
+        embedder = get_embeddings()
+        assert isinstance(embedder, OllamaEmbeddings)
+        assert embedder.model == "qwen3-embedding:0.6b"
+        assert embedder.base_url == "http://localhost:11434"
+        assert embedder.num_ctx == 2048
+
+
+def test_get_embeddings_openai_provider_dedicated_config():
+    """Verify OpenAI-compatible embeddings pass dedicated key/base_url and disable ctx length tokenization."""
+    mock_openai_emb_cls = MagicMock()
+    with patch.dict("sys.modules", {"langchain_openai": MagicMock(OpenAIEmbeddings=mock_openai_emb_cls)}):
+        with patch("app.services.llm.factory.settings") as mock_settings:
+            mock_settings.EMBEDDING_PROVIDER = "openai"
+            mock_settings.EMBEDDING_MODEL = "@cf/qwen/qwen3-embedding-0.6b"
+            mock_settings.EMBEDDING_BASE_URL = "https://api.cloudflare.com/client/v4/accounts/acct/ai/v1"
+            mock_settings.EMBEDDING_API_KEY = "cf-token"
+            mock_settings.OPENAI_API_KEY = "sk-fallback"
+            mock_settings.OPENAI_BASE_URL = "https://fallback.example.com/v1"
+
+            embedder = get_embeddings()
+            mock_openai_emb_cls.assert_called_once_with(
+                model="@cf/qwen/qwen3-embedding-0.6b",
+                api_key="cf-token",
+                base_url="https://api.cloudflare.com/client/v4/accounts/acct/ai/v1",
+                check_embedding_ctx_length=False,
+            )
+            assert embedder == mock_openai_emb_cls.return_value
+
+
+def test_get_embeddings_openai_falls_back_to_shared_openai_settings():
+    """Verify empty EMBEDDING_API_KEY and EMBEDDING_BASE_URL fall back to OPENAI_* settings."""
+    mock_openai_emb_cls = MagicMock()
+    with patch.dict("sys.modules", {"langchain_openai": MagicMock(OpenAIEmbeddings=mock_openai_emb_cls)}):
+        with patch("app.services.llm.factory.settings") as mock_settings:
+            mock_settings.EMBEDDING_PROVIDER = "openai"
+            mock_settings.EMBEDDING_MODEL = "qwen/qwen3-embedding-8b"
+            mock_settings.EMBEDDING_BASE_URL = ""
+            mock_settings.EMBEDDING_API_KEY = ""
+            mock_settings.OPENAI_API_KEY = "sk-shared"
+            mock_settings.OPENAI_BASE_URL = "https://openrouter.ai/api/v1"
+
+            get_embeddings()
+            mock_openai_emb_cls.assert_called_once_with(
+                model="qwen/qwen3-embedding-8b",
+                api_key="sk-shared",
+                base_url="https://openrouter.ai/api/v1",
+                check_embedding_ctx_length=False,
+            )
+
+
+def test_create_embeddings_unsupported_provider_raises():
+    """Verify unsupported embedding provider raises ValueError."""
+    with pytest.raises(ValueError, match="Unsupported embedding provider: unknown"):
+        create_embeddings("unknown", "some-model")

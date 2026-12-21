@@ -29,8 +29,10 @@ class Settings(BaseSettings):
     VERIFIER_API_KEY: str = ""
     VERIFIER_MAX_ITERATIONS: int = 8
     VERIFICATION_TIMEOUT_SECONDS: int = 300
+    EMBEDDING_PROVIDER: str = "ollama"
     EMBEDDING_MODEL: str = "qwen3-embedding:0.6b"
     EMBEDDING_BASE_URL: str = ""
+    EMBEDDING_API_KEY: str = ""
     KNOWLEDGE_BASE_DIR: str = "knowledge_base"
     RAG_TOP_K: int = 5
     RAG_AUTO_INDEX_ON_STARTUP: bool = True
