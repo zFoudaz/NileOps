@@ -13,6 +13,7 @@ from app.temporal.activities import (
     parse_and_save_document,
     reset_ocr_request_status,
 )
+from app.temporal.client import connect_temporal_client
 from app.temporal.workflows import OcrProcessingWorkflow
 
 logging.basicConfig(
@@ -27,10 +28,7 @@ async def _connect_with_retry() -> Client:
     while True:
         attempt += 1
         try:
-            return await Client.connect(
-                settings.TEMPORAL_ADDRESS,
-                namespace=settings.TEMPORAL_NAMESPACE,
-            )
+            return await connect_temporal_client()
         except Exception as exc:
             delay = min(2 * attempt, 15)
             logger.warning(
@@ -63,10 +61,11 @@ async def run_worker() -> None:
             max_concurrent_activities=max_workers,
         )
         logger.info(
-            "NileOps Temporal OCR worker started (address=%s, namespace=%s, queue=%s, workers=%d)",
+            "NileOps Temporal OCR worker started (address=%s, namespace=%s, queue=%s, tls=%s, workers=%d)",
             settings.TEMPORAL_ADDRESS,
             settings.TEMPORAL_NAMESPACE,
             settings.TEMPORAL_TASK_QUEUE,
+            bool(settings.TEMPORAL_TLS or (settings.TEMPORAL_API_KEY or "").strip()),
             max_workers,
         )
         await worker.run()

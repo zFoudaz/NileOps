@@ -70,7 +70,21 @@ The document OCR pipeline (`POST /api/requests/{id}/process`) now runs on **Temp
    TEMPORAL_NAMESPACE=default
    TEMPORAL_TASK_QUEUE=nileops-ocr
    TEMPORAL_MAX_CONCURRENT_ACTIVITIES=4
+   TEMPORAL_API_KEY=
+   TEMPORAL_TLS=false
    ```
+
+---
+
+### Option C: Temporal Cloud (API Key)
+Set these environment variables on both the backend and worker services (TLS and the `temporal-namespace` RPC metadata header are enabled automatically when `TEMPORAL_API_KEY` is non-empty):
+```env
+TEMPORAL_ADDRESS=<region>.<cloud>.api.temporal.io:7233
+TEMPORAL_NAMESPACE=<namespace>.<account-id>
+TEMPORAL_TASK_QUEUE=nileops-ocr
+TEMPORAL_API_KEY=<your-temporal-cloud-api-key>
+TEMPORAL_TLS=true
+```
 
 ---
 

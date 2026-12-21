@@ -23,11 +23,32 @@ def ocr_workflow_id(request_id: UUID | str) -> str:
     return f"ocr-process-{request_id}"
 
 
-async def _connect_new_client() -> Client:
+def build_temporal_connect_kwargs() -> Dict[str, Any]:
+    """Build keyword arguments for Client.connect() from current settings."""
+    api_key = (settings.TEMPORAL_API_KEY or "").strip()
+    namespace = settings.TEMPORAL_NAMESPACE.strip()
+    kwargs: Dict[str, Any] = {"namespace": namespace}
+
+    if api_key:
+        kwargs["api_key"] = api_key
+        kwargs["tls"] = True
+        kwargs["rpc_metadata"] = {"temporal-namespace": namespace}
+    elif settings.TEMPORAL_TLS:
+        kwargs["tls"] = True
+
+    return kwargs
+
+
+async def connect_temporal_client() -> Client:
+    """Connect to the configured Temporal server or Temporal Cloud endpoint."""
     return await Client.connect(
-        settings.TEMPORAL_ADDRESS,
-        namespace=settings.TEMPORAL_NAMESPACE,
+        settings.TEMPORAL_ADDRESS.strip(),
+        **build_temporal_connect_kwargs(),
     )
+
+
+async def _connect_new_client() -> Client:
+    return await connect_temporal_client()
 
 
 async def _get_or_connect_client() -> Client:

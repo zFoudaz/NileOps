@@ -1,7 +1,7 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 import uuid
 
 import pytest
@@ -15,6 +15,7 @@ from app.models.enums import DocumentType, RequestStatus, RequestType, UserRole
 from app.models.request import Request
 from app.models.user import User
 from app.models.validation_result import ValidationResult
+from app.config import settings
 from app.temporal.activities import (
     extract_document_raw_text,
     fetch_pending_ocr_documents,
@@ -22,6 +23,8 @@ from app.temporal.activities import (
     parse_and_save_document,
     reset_ocr_request_status,
 )
+from app.temporal import client as temporal_client
+from app.temporal import worker as temporal_worker
 from app.temporal.workflows import OcrProcessingWorkflow
 from tests.conftest import TestingSessionLocal
 
@@ -305,3 +308,66 @@ def test_ocr_workflow_resets_status_on_fatal_error(db_session, tmp_path):
 
     db_session.expire_all()
     assert db_session.query(Request).filter(Request.id == req.id).first().status == RequestStatus.PENDING_UPLOAD
+
+
+# ---------------------------------------------------------------------------
+# Temporal Client / Worker Connection Tests
+# ---------------------------------------------------------------------------
+
+def test_build_temporal_connect_kwargs_local_defaults(monkeypatch):
+    monkeypatch.setattr(settings, "TEMPORAL_NAMESPACE", "default")
+    monkeypatch.setattr(settings, "TEMPORAL_API_KEY", "")
+    monkeypatch.setattr(settings, "TEMPORAL_TLS", False)
+
+    assert temporal_client.build_temporal_connect_kwargs() == {"namespace": "default"}
+
+
+def test_build_temporal_connect_kwargs_with_api_key_enables_tls_and_metadata(monkeypatch):
+    monkeypatch.setattr(settings, "TEMPORAL_NAMESPACE", " my-ns.abc12 ")
+    monkeypatch.setattr(settings, "TEMPORAL_API_KEY", "  secret-key  ")
+    monkeypatch.setattr(settings, "TEMPORAL_TLS", False)
+
+    assert temporal_client.build_temporal_connect_kwargs() == {
+        "namespace": "my-ns.abc12",
+        "api_key": "secret-key",
+        "tls": True,
+        "rpc_metadata": {"temporal-namespace": "my-ns.abc12"},
+    }
+
+
+def test_build_temporal_connect_kwargs_tls_without_api_key(monkeypatch):
+    monkeypatch.setattr(settings, "TEMPORAL_NAMESPACE", "prod-ns")
+    monkeypatch.setattr(settings, "TEMPORAL_API_KEY", "   ")
+    monkeypatch.setattr(settings, "TEMPORAL_TLS", True)
+
+    assert temporal_client.build_temporal_connect_kwargs() == {
+        "namespace": "prod-ns",
+        "tls": True,
+    }
+
+
+def test_connect_temporal_client_and_worker_use_cloud_kwargs(monkeypatch):
+    monkeypatch.setattr(settings, "TEMPORAL_ADDRESS", " us-east-1.aws.api.temporal.io:7233 ")
+    monkeypatch.setattr(settings, "TEMPORAL_NAMESPACE", "nileops.xyz99")
+    monkeypatch.setattr(settings, "TEMPORAL_API_KEY", "cloud-api-key")
+    monkeypatch.setattr(settings, "TEMPORAL_TLS", False)
+
+    mock_client = object()
+    mock_connect = AsyncMock(return_value=mock_client)
+
+    with patch("app.temporal.client.Client.connect", mock_connect):
+        connected = asyncio.run(temporal_client.connect_temporal_client())
+        worker_connected = asyncio.run(temporal_worker._connect_with_retry())
+
+    assert connected is mock_client
+    assert worker_connected is mock_client
+    assert mock_connect.await_count == 2
+    expected_kwargs = {
+        "namespace": "nileops.xyz99",
+        "api_key": "cloud-api-key",
+        "tls": True,
+        "rpc_metadata": {"temporal-namespace": "nileops.xyz99"},
+    }
+    for call in mock_connect.await_args_list:
+        assert call.args == ("us-east-1.aws.api.temporal.io:7233",)
+        assert call.kwargs == expected_kwargs
