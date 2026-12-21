@@ -86,6 +86,8 @@ TEMPORAL_API_KEY=<your-temporal-cloud-api-key>
 TEMPORAL_TLS=true
 ```
 
+To deploy the worker independently on container platforms that require an HTTP health check (such as Back4App Containers), build from `backend/Dockerfile.worker`. It starts `python -m app.temporal.worker` directly and exposes `GET /health` on `PORT` (defaults to `8080`, overridable via `WORKER_HEALTH_PORT`; set `WORKER_HEALTH_PORT=0` to disable).
+
 ---
 
 ## Summary of Changes

@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 import uuid
 
+import httpx
 import pytest
 from temporalio.client import WorkflowFailureError
 from temporalio.exceptions import ApplicationError
@@ -371,3 +372,48 @@ def test_connect_temporal_client_and_worker_use_cloud_kwargs(monkeypatch):
     for call in mock_connect.await_args_list:
         assert call.args == ("us-east-1.aws.api.temporal.io:7233",)
         assert call.kwargs == expected_kwargs
+
+
+def test_resolve_health_port_precedence(monkeypatch):
+    monkeypatch.setattr(settings, "WORKER_HEALTH_PORT", "")
+    monkeypatch.delenv("PORT", raising=False)
+    assert temporal_worker._resolve_health_port() is None
+
+    monkeypatch.setenv("PORT", "8080")
+    assert temporal_worker._resolve_health_port() == 8080
+
+    monkeypatch.setattr(settings, "WORKER_HEALTH_PORT", "9090")
+    assert temporal_worker._resolve_health_port() == 9090
+
+    monkeypatch.setattr(settings, "WORKER_HEALTH_PORT", "0")
+    assert temporal_worker._resolve_health_port() is None
+
+
+def test_worker_health_server_responses():
+    async def _run():
+        health_state = {"ready": False}
+        server = await temporal_worker.start_health_server(0, health_state, host="127.0.0.1")
+        try:
+            port = server.sockets[0].getsockname()[1]
+            base_url = f"http://127.0.0.1:{port}"
+            async with httpx.AsyncClient(base_url=base_url, timeout=5.0) as client:
+                starting = await client.get("/health")
+                assert starting.status_code == 503
+                assert starting.json() == {"status": "starting"}
+
+                health_state["ready"] = True
+                ok = await client.get("/health")
+                assert ok.status_code == 200
+                assert ok.json() == {"status": "ok"}
+
+                head_ok = await client.head("/health")
+                assert head_ok.status_code == 200
+                assert head_ok.content == b""
+
+                missing = await client.get("/other")
+                assert missing.status_code == 404
+        finally:
+            server.close()
+            await server.wait_closed()
+
+    asyncio.run(_run())

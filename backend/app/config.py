@@ -54,6 +54,7 @@ class Settings(BaseSettings):
     TEMPORAL_MAX_CONCURRENT_ACTIVITIES: int = 4
     TEMPORAL_API_KEY: str = ""
     TEMPORAL_TLS: bool = False
+    WORKER_HEALTH_PORT: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",

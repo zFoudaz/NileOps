@@ -129,12 +129,9 @@ services:
   temporal-worker:
     build:
       context: ./backend
-      dockerfile: Dockerfile
+      dockerfile: Dockerfile.worker
     container_name: nileops-temporal-worker
     restart: unless-stopped
-    entrypoint: ["python", "-m", "app.temporal.worker"]
-    healthcheck:
-      disable: true
     extra_hosts:
       - "host.docker.internal:host-gateway"
     env_file:
