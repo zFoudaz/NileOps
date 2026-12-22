@@ -40,7 +40,6 @@ class Settings(BaseSettings):
     OPENAI_API_KEY: str = ""
     OPENAI_BASE_URL: str = ""
     LLM_TIMEOUT_SECONDS: int = 120
-    PROCESSING_TIMEOUT_SECONDS: int = 300
     S3_ENDPOINT_URL: str = ""
     S3_REGION: str = "us-east-1"
     S3_BUCKET_NAME: str = "nileops-documents"

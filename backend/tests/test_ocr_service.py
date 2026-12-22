@@ -550,7 +550,7 @@ def test_process_endpoint_returns_202(client, db_session, tmp_path):
         # Check request status updated in DB
         db_req = db_session.query(Request).filter(Request.id == uuid.UUID(req_id)).first()
         assert db_req.status == RequestStatus.PROCESSING
-        mock_start_wf.assert_called_once_with(uuid.UUID(req_id), terminate_existing=False)
+        mock_start_wf.assert_called_once_with(uuid.UUID(req_id))
 
 
 def test_process_endpoint_missing_documents(client, db_session):
@@ -684,41 +684,6 @@ def test_process_preserves_uncompleted_on_connection_error(db_session, tmp_path)
         assert doc.extracted_data is None
 
 
-def test_recover_stuck_processing_requests_resets_only_processing(db_session):
-    """Startup recovery resets orphaned PROCESSING requests to PENDING_UPLOAD without touching others."""
-    from app.services.ocr.extractor import recover_stuck_processing_requests
-
-    user = User(
-        name="Recovery User",
-        email="recovery_user@example.com",
-        password_hash="fakehash",
-        role=UserRole.CUSTOMER,
-    )
-    db_session.add(user)
-    db_session.commit()
-
-    stuck_req = Request(
-        customer_id=user.id,
-        sub_type="individual",
-        status=RequestStatus.PROCESSING,
-    )
-    other_req = Request(
-        customer_id=user.id,
-        sub_type="youth",
-        status=RequestStatus.PENDING_REVIEW,
-    )
-    db_session.add_all([stuck_req, other_req])
-    db_session.commit()
-
-    recovered_count = recover_stuck_processing_requests(db=db_session)
-
-    db_session.refresh(stuck_req)
-    db_session.refresh(other_req)
-    assert recovered_count == 1
-    assert stuck_req.status == RequestStatus.PENDING_UPLOAD
-    assert other_req.status == RequestStatus.PENDING_REVIEW
-
-
 def test_process_request_documents_resets_status_on_unhandled_error(db_session):
     """If an unexpected error occurs during processing, request status reverts from PROCESSING to PENDING_UPLOAD."""
     user = User(
@@ -744,48 +709,6 @@ def test_process_request_documents_resets_status_on_unhandled_error(db_session):
 
     db_session.refresh(req)
     assert req.status == RequestStatus.PENDING_UPLOAD
-
-
-def test_process_endpoint_allows_retrying_stale_processing_request(client, db_session):
-    """POST /api/requests/{id}/process allows retrying when PROCESSING request is stale."""
-    from datetime import datetime, timedelta, timezone
-
-    token = get_customer_auth(client, email="stale_proc_user@example.com")
-    headers = {"Authorization": f"Bearer {token}"}
-
-    create_resp = client.post(
-        "/api/requests/",
-        json={"request_type": "account_opening", "sub_type": "youth"},
-        headers=headers,
-    )
-    req_id = create_resp.json()["id"]
-
-    doc1 = Document(
-        request_id=uuid.UUID(req_id),
-        document_type=DocumentType.NATIONAL_ID_FRONT,
-        file_path="uploads/fake_front.jpg",
-        ocr_required=True,
-        ocr_completed=False,
-    )
-    doc2 = Document(
-        request_id=uuid.UUID(req_id),
-        document_type=DocumentType.NATIONAL_ID_BACK,
-        file_path="uploads/fake_back.jpg",
-        ocr_required=True,
-        ocr_completed=False,
-    )
-    db_session.add_all([doc1, doc2])
-
-    req = db_session.query(Request).filter(Request.id == uuid.UUID(req_id)).first()
-    req.status = RequestStatus.PROCESSING
-    req.updated_at = datetime.now(timezone.utc) - timedelta(minutes=15)
-    db_session.commit()
-
-    with patch("app.api.routes.documents.start_ocr_workflow", return_value=f"ocr-process-{req_id}") as mock_start_wf:
-        resp = client.post(f"/api/requests/{req_id}/process", headers=headers)
-        assert resp.status_code == 202
-        assert resp.json()["status"] == "processing"
-        mock_start_wf.assert_called_once_with(uuid.UUID(req_id), terminate_existing=True)
 
 
 def test_process_endpoint_resets_status_when_temporal_unavailable(client, db_session):

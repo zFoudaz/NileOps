@@ -18,7 +18,6 @@ from app.schemas.request import (
     RequestResponse,
 )
 from app.schemas.validation_result import ValidationResultResponse
-from app.services.ocr.extractor import is_processing_stale, recover_if_processing_stale
 from app.services.request_types import get_handler
 from app.services.validation.business_rules import (
     compute_auto_decision,
@@ -99,7 +98,6 @@ def list_my_requests(
         .order_by(Request.created_at.desc())
         .all()
     )
-    recover_if_processing_stale(rows, db)
     return [_to_customer_request_response(r) for r in rows]
 
 
@@ -138,7 +136,6 @@ def get_request_detail(
             detail="Request not found",
         )
 
-    recover_if_processing_stale(req, db)
     return _to_customer_request_response(req)
 
 
@@ -177,7 +174,6 @@ def get_extracted_data(
             detail="Request not found",
         )
 
-    recover_if_processing_stale(req, db)
     handler = get_handler(req.request_type)
     non_editable = {f.lower() for f in handler.non_editable_fields}
 
@@ -356,7 +352,7 @@ def delete_request(
             detail="Request not found",
         )
 
-    if req.status == RequestStatus.PROCESSING and not is_processing_stale(req):
+    if req.status == RequestStatus.PROCESSING:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot delete request while it is processing",

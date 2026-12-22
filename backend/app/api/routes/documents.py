@@ -13,7 +13,6 @@ from app.models.request import Request
 from app.models.user import User
 from app.schemas.document import DocumentOcrStatusItem, DocumentResponse, OcrStatusResponse
 from app.schemas.request import ProcessResponse
-from app.services.ocr.extractor import is_processing_stale, recover_if_processing_stale
 from app.services.request_types import get_handler
 from app.temporal.client import (
     get_ocr_workflow_status,
@@ -130,14 +129,12 @@ def process_request(
             detail="Request not found",
         )
 
-    # 2. Verify request status is pending_upload (or stale processing that timed out)
-    if req.status != RequestStatus.PENDING_UPLOAD and not is_processing_stale(req):
+    # 2. Verify request status is pending_upload
+    if req.status != RequestStatus.PENDING_UPLOAD:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Request cannot be processed in '{req.status}' status",
         )
-
-    stale_retry = req.status != RequestStatus.PENDING_UPLOAD and is_processing_stale(req)
 
     # 3. Verify all required documents for req.sub_type are uploaded
     handler = get_handler(req.request_type)
@@ -159,7 +156,7 @@ def process_request(
 
     # 5. Start Temporal OCR workflow (replaces FastAPI BackgroundTasks so OCR never runs twice)
     try:
-        start_ocr_workflow(req.id, terminate_existing=stale_retry)
+        start_ocr_workflow(req.id)
     except WorkflowAlreadyStartedError as exc:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -217,7 +214,6 @@ def get_request_ocr_status(
             detail="Request not found",
         )
 
-    recover_if_processing_stale(req, db)
     temporal_info = get_ocr_workflow_status(req.id)
 
     workflow_id = (temporal_info or {}).get("workflow_id") or ocr_workflow_id(req.id)

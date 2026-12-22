@@ -101,28 +101,23 @@ def _run_async(coro: Any, timeout: float = 10.0) -> Any:
     return asyncio.run(coro)
 
 
-async def _start_ocr_workflow_async(request_id: UUID, terminate_existing: bool = False) -> str:
+async def _start_ocr_workflow_async(request_id: UUID) -> str:
     client = await _get_or_connect_client()
     workflow_id = ocr_workflow_id(request_id)
-    conflict_policy = (
-        WorkflowIDConflictPolicy.TERMINATE_EXISTING
-        if terminate_existing
-        else WorkflowIDConflictPolicy.FAIL
-    )
     handle = await client.start_workflow(
         OcrProcessingWorkflow.run,
         str(request_id),
         id=workflow_id,
         task_queue=settings.TEMPORAL_TASK_QUEUE,
         id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
-        id_conflict_policy=conflict_policy,
+        id_conflict_policy=WorkflowIDConflictPolicy.FAIL,
     )
     return handle.id
 
 
-def start_ocr_workflow(request_id: UUID, terminate_existing: bool = False) -> str:
+def start_ocr_workflow(request_id: UUID) -> str:
     """Start the Temporal OCR workflow for a request (safe from sync FastAPI routes)."""
-    return _run_async(_start_ocr_workflow_async(request_id, terminate_existing=terminate_existing))
+    return _run_async(_start_ocr_workflow_async(request_id))
 
 
 async def _get_ocr_workflow_status_async(request_id: UUID) -> Optional[Dict[str, Any]]:
