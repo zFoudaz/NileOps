@@ -9,7 +9,6 @@ from app.models.enums import DocumentType, RequestType, UserRole
 from app.models.request import Request
 from app.models.user import User
 from app.api.deps import create_access_token, get_password_hash
-from app.utils import file_storage
 
 
 def _make_jpeg_bytes() -> bytes:
@@ -65,9 +64,7 @@ def _upload_sample_doc(client, headers) -> tuple[str, str, bytes]:
     return req_id, doc_data["id"], img_bytes
 
 
-def test_document_content_auth_and_headers(client, db_session, tmp_path, monkeypatch):
-    monkeypatch.setattr(file_storage.settings, "STORAGE_BACKEND", "local")
-    monkeypatch.setattr(file_storage.settings, "UPLOAD_DIR", str(tmp_path / "uploads"))
+def test_document_content_auth_and_headers(client, db_session):
 
     _, owner_headers = _register_customer(client, "owner_doc@example.com", "Owner")
     _, other_headers = _register_customer(client, "other_doc@example.com", "Other")
@@ -111,9 +108,7 @@ def test_document_content_auth_and_headers(client, db_session, tmp_path, monkeyp
     assert missing_id_resp.status_code == 404
 
 
-def test_document_content_missing_storage_object_returns_404(client, db_session, tmp_path, monkeypatch):
-    monkeypatch.setattr(file_storage.settings, "STORAGE_BACKEND", "local")
-    monkeypatch.setattr(file_storage.settings, "UPLOAD_DIR", str(tmp_path / "uploads"))
+def test_document_content_missing_storage_object_returns_404(client, db_session):
 
     _, owner_headers = _register_customer(client, "missing_blob@example.com", "Owner")
     owner = db_session.query(User).filter(User.email == "missing_blob@example.com").first()

@@ -41,10 +41,15 @@ def test_sample_documents_exist():
         assert file_path.stat().st_size > 1000, f"Sample document {filename} is too small or empty"
 
 
-def test_end_to_end_extraction_with_sample_id_front():
+def test_end_to_end_extraction_with_sample_id_front(fake_s3_storage):
     """Verify end-to-end extraction pipeline with sample Egyptian ID front image."""
     sample_dir = get_sample_documents_dir()
-    id_front_path = str(sample_dir / "national_id_front.png")
+    id_front_path = fake_s3_storage.save_bytes(
+        "sample",
+        "national_id_front.png",
+        (sample_dir / "national_id_front.png").read_bytes(),
+        "image/png",
+    )
 
     mock_raw_transcription = (
         "جمهورية مصر العربية\n"

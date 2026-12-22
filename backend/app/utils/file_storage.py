@@ -1,8 +1,6 @@
-from abc import ABC, abstractmethod
 import io
 import logging
 import mimetypes
-import shutil
 import uuid
 from pathlib import Path
 from typing import Any, Optional, Tuple, Union
@@ -44,8 +42,8 @@ _NOT_FOUND_ERROR_CODES = {"NoSuchKey", "404", "NotFound"}
 _BUCKET_NOT_FOUND_ERROR_CODES = {"404", "NoSuchBucket", "NotFound"}
 _BUCKET_ALREADY_EXISTS_ERROR_CODES = {"BucketAlreadyOwnedByYou", "BucketAlreadyExists"}
 
-_CACHED_BACKEND_KEY: Optional[Tuple[Any, ...]] = None
-_CACHED_BACKEND: Optional["StorageBackend"] = None
+_CACHED_STORAGE_KEY: Optional[Tuple[Any, ...]] = None
+_CACHED_STORAGE: Optional["S3Storage"] = None
 
 
 def _check_image_magic_bytes(header: bytes) -> bool:
@@ -117,67 +115,6 @@ def validate_image_file(file: UploadFile, content: bytes) -> str:
     return ext
 
 
-class StorageBackend(ABC):
-    """Abstract interface for document object storage backends."""
-
-    @abstractmethod
-    def save_bytes(
-        self,
-        request_id: str,
-        filename: str,
-        content: bytes,
-        content_type: str,
-    ) -> str:
-        """Persist document bytes and return the stored relative path or object key."""
-
-    @abstractmethod
-    def read_bytes(self, file_path: str) -> bytes:
-        """Read and return document bytes; raise FileNotFoundError if missing."""
-
-    @abstractmethod
-    def delete_request_documents(self, request_id: str) -> None:
-        """Delete all stored documents belonging to the given request."""
-
-    @abstractmethod
-    def ensure_ready(self) -> None:
-        """Ensure the underlying storage location or bucket is ready for use."""
-
-
-class LocalStorage(StorageBackend):
-    """Local filesystem storage backend (used for fast offline unit tests)."""
-
-    def __init__(self, upload_dir: str) -> None:
-        self.upload_dir = upload_dir
-
-    def save_bytes(
-        self,
-        request_id: str,
-        filename: str,
-        content: bytes,
-        content_type: str,
-    ) -> str:
-        req_str = str(request_id)
-        upload_dir = Path(self.upload_dir) / req_str
-        upload_dir.mkdir(parents=True, exist_ok=True)
-        dest_file = upload_dir / filename
-        dest_file.write_bytes(content)
-        return f"{self.upload_dir}/{req_str}/{filename}"
-
-    def read_bytes(self, file_path: str) -> bytes:
-        path = Path(file_path)
-        if not path.is_file():
-            raise FileNotFoundError(f"Image file does not exist: {file_path}")
-        return path.read_bytes()
-
-    def delete_request_documents(self, request_id: str) -> None:
-        upload_dir = Path(self.upload_dir) / str(request_id)
-        if upload_dir.exists() and upload_dir.is_dir():
-            shutil.rmtree(upload_dir, ignore_errors=True)
-
-    def ensure_ready(self) -> None:
-        Path(self.upload_dir).mkdir(parents=True, exist_ok=True)
-
-
 def _extract_s3_error_code(exc: Exception) -> Tuple[str, str]:
     response = getattr(exc, "response", None) or {}
     code = str(response.get("Error", {}).get("Code", "") or "")
@@ -185,7 +122,7 @@ def _extract_s3_error_code(exc: Exception) -> Tuple[str, str]:
     return code, http_status
 
 
-class S3Storage(StorageBackend):
+class S3Storage:
     """S3-compatible object storage backend (RustFS in dev, IDrive e2 in prod)."""
 
     def __init__(
@@ -306,8 +243,6 @@ class S3Storage(StorageBackend):
 
 def _current_storage_settings_key() -> Tuple[Any, ...]:
     return (
-        (settings.STORAGE_BACKEND or "local").strip().lower(),
-        settings.UPLOAD_DIR,
         settings.S3_ENDPOINT_URL,
         settings.S3_REGION,
         settings.S3_BUCKET_NAME,
@@ -318,34 +253,26 @@ def _current_storage_settings_key() -> Tuple[Any, ...]:
     )
 
 
-def get_storage_backend() -> StorageBackend:
-    """Return the active StorageBackend instance based on current settings."""
-    global _CACHED_BACKEND_KEY, _CACHED_BACKEND
+def get_storage() -> S3Storage:
+    """Return the active S3Storage instance based on current settings."""
+    global _CACHED_STORAGE_KEY, _CACHED_STORAGE
     key = _current_storage_settings_key()
-    if _CACHED_BACKEND is not None and _CACHED_BACKEND_KEY == key:
-        return _CACHED_BACKEND
+    if _CACHED_STORAGE is not None and _CACHED_STORAGE_KEY == key:
+        return _CACHED_STORAGE
 
-    backend_name = key[0]
-    if backend_name == "local":
-        backend: StorageBackend = LocalStorage(upload_dir=settings.UPLOAD_DIR)
-    elif backend_name == "s3":
-        backend = S3Storage(
-            endpoint_url=settings.S3_ENDPOINT_URL,
-            region_name=settings.S3_REGION,
-            bucket_name=settings.S3_BUCKET_NAME,
-            access_key_id=settings.S3_ACCESS_KEY_ID,
-            secret_access_key=settings.S3_SECRET_ACCESS_KEY,
-            use_path_style=settings.S3_USE_PATH_STYLE,
-            auto_create_bucket=settings.S3_AUTO_CREATE_BUCKET,
-        )
-    else:
-        raise ValueError(
-            f"Unsupported STORAGE_BACKEND '{settings.STORAGE_BACKEND}'. Expected 'local' or 's3'."
-        )
+    storage = S3Storage(
+        endpoint_url=settings.S3_ENDPOINT_URL,
+        region_name=settings.S3_REGION,
+        bucket_name=settings.S3_BUCKET_NAME,
+        access_key_id=settings.S3_ACCESS_KEY_ID,
+        secret_access_key=settings.S3_SECRET_ACCESS_KEY,
+        use_path_style=settings.S3_USE_PATH_STYLE,
+        auto_create_bucket=settings.S3_AUTO_CREATE_BUCKET,
+    )
 
-    _CACHED_BACKEND_KEY = key
-    _CACHED_BACKEND = backend
-    return backend
+    _CACHED_STORAGE_KEY = key
+    _CACHED_STORAGE = storage
+    return storage
 
 
 def save_upload(
@@ -354,8 +281,8 @@ def save_upload(
     document_type: Optional[Union[DocumentType, str]] = None,
 ) -> str:
     """
-    Validates an uploaded image file and persists it via the configured storage backend.
-    Returns the stored relative path (local) or object key (S3) formatted with forward slashes.
+    Validates an uploaded image file and persists it in S3 object storage.
+    Returns the stored object key formatted with forward slashes.
     """
     try:
         file.file.seek(0)
@@ -374,7 +301,7 @@ def save_upload(
     filename = f"{doc_prefix}_{file_uuid}{ext}"
     content_type = guess_document_content_type(filename)
 
-    stored_path = get_storage_backend().save_bytes(
+    stored_path = get_storage().save_bytes(
         request_id=str(request_id),
         filename=filename,
         content=content,
@@ -390,15 +317,15 @@ def save_upload(
 
 
 def read_document_bytes(file_path: str) -> bytes:
-    """Read document bytes from the configured storage backend."""
-    return get_storage_backend().read_bytes(file_path)
+    """Read document bytes from S3 object storage."""
+    return get_storage().read_bytes(file_path)
 
 
 def delete_request_documents(request_id: Union[uuid.UUID, str]) -> None:
     """Delete all stored documents associated with a request."""
-    get_storage_backend().delete_request_documents(str(request_id))
+    get_storage().delete_request_documents(str(request_id))
 
 
 def ensure_storage_ready() -> None:
-    """Initialize the configured storage backend (create upload dir or S3 bucket)."""
-    get_storage_backend().ensure_ready()
+    """Initialize S3 object storage (create bucket if auto-create is enabled)."""
+    get_storage().ensure_ready()

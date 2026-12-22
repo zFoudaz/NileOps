@@ -107,7 +107,8 @@ def check_two_stage_pipeline():
     mock_parser_resp.content = json.dumps(sample_parsed)
 
     with patch("app.services.ocr.extractor.get_ocr_llm") as mock_get_ocr, \
-         patch("app.services.ocr.extractor.get_parser_llm") as mock_get_parser:
+         patch("app.services.ocr.extractor.get_parser_llm") as mock_get_parser, \
+         patch("app.services.ocr.extractor.read_document_bytes", side_effect=lambda p: Path(p).read_bytes()):
 
         mock_ocr = MagicMock()
         mock_ocr.invoke.return_value = mock_ocr_resp

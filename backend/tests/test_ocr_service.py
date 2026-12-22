@@ -82,10 +82,9 @@ def test_parse_llm_json_variants():
 # Stage 1: extract_raw_text Tests
 # ---------------------------------------------------------------------------
 
-def test_extract_raw_text(tmp_path):
+def test_extract_raw_text(fake_s3_storage):
     """Stage 1: Verify Vision LLM is called with image base64 and transcription prompt."""
-    dummy_img = tmp_path / "id_front.jpg"
-    dummy_img.write_bytes(b"dummy image bytes")
+    key = fake_s3_storage.save_bytes("ocr-test", "id_front.jpg", b"dummy image bytes", "image/jpeg")
 
     mock_resp = MagicMock()
     mock_resp.content = "بطاقة تحقيق الشخصية\nأحمد محمود علي\n29501011234567"
@@ -95,7 +94,7 @@ def test_extract_raw_text(tmp_path):
         mock_llm.invoke.return_value = mock_resp
         mock_get_llm.return_value = mock_llm
 
-        raw_text = extract_raw_text(str(dummy_img), DocumentType.NATIONAL_ID_FRONT)
+        raw_text = extract_raw_text(key, DocumentType.NATIONAL_ID_FRONT)
 
         assert raw_text == "بطاقة تحقيق الشخصية\nأحمد محمود علي\n29501011234567"
         mock_llm.invoke.assert_called_once()
@@ -114,16 +113,15 @@ def test_extract_raw_text_missing_file():
         extract_raw_text("non_existent_file_xyz.jpg", DocumentType.NATIONAL_ID_FRONT)
 
 
-def test_extract_raw_text_empty_prompt(tmp_path):
+def test_extract_raw_text_empty_prompt(fake_s3_storage):
     """Stage 1: Unsupported document type with empty prompt returns empty string without invoking LLM."""
-    dummy_img = tmp_path / "doc.jpg"
-    dummy_img.write_bytes(b"dummy bytes")
+    key = fake_s3_storage.save_bytes("ocr-test", "doc.jpg", b"dummy bytes", "image/jpeg")
 
     with patch("app.services.ocr.extractor.get_ocr_llm") as mock_get_llm:
         mock_llm = MagicMock()
         mock_get_llm.return_value = mock_llm
 
-        result = extract_raw_text(str(dummy_img), "unsupported_type")
+        result = extract_raw_text(key, "unsupported_type")
         assert result == ""
         mock_llm.invoke.assert_not_called()
 
@@ -215,10 +213,9 @@ def test_parse_document_text_egyptian_id_name_repetition():
 # Chaining & Backward Compatibility: extract_document_fields Tests
 # ---------------------------------------------------------------------------
 
-def test_extract_document_fields_chains_two_stages(tmp_path):
+def test_extract_document_fields_chains_two_stages(fake_s3_storage):
     """End-to-end: extract_document_fields coordinates Stage 1 Vision -> Stage 2 Text LLM."""
-    dummy_img = tmp_path / "id_front.jpg"
-    dummy_img.write_bytes(b"dummy image bytes")
+    key = fake_s3_storage.save_bytes("ocr-test", "id_front.jpg", b"dummy image bytes", "image/jpeg")
 
     mock_ocr_resp = MagicMock()
     mock_ocr_resp.content = "محمد\nمحمد أحمد حسنين\n29805141234567\n15 شارع الهرم، الجيزة"
@@ -240,7 +237,7 @@ def test_extract_document_fields_chains_two_stages(tmp_path):
         mock_parser_llm.invoke.return_value = mock_parser_resp
         mock_get_parser.return_value = mock_parser_llm
 
-        result = extract_document_fields(str(dummy_img), DocumentType.NATIONAL_ID_FRONT)
+        result = extract_document_fields(key, DocumentType.NATIONAL_ID_FRONT)
 
         assert result["name"] == "محمد محمد أحمد حسنين"
         assert result["national_id"] == "29805141234567"
@@ -250,10 +247,9 @@ def test_extract_document_fields_chains_two_stages(tmp_path):
         mock_parser_llm.invoke.assert_called_once()
 
 
-def test_extract_document_fields_empty_ocr_fallback(tmp_path):
+def test_extract_document_fields_empty_ocr_fallback(fake_s3_storage):
     """When Stage 1 returns empty or whitespace text, Stage 2 is skipped and {} is returned."""
-    dummy_img = tmp_path / "empty_doc.jpg"
-    dummy_img.write_bytes(b"dummy image bytes")
+    key = fake_s3_storage.save_bytes("ocr-test", "empty_doc.jpg", b"dummy image bytes", "image/jpeg")
 
     mock_ocr_resp = MagicMock()
     mock_ocr_resp.content = "   \n\t  "
@@ -267,17 +263,16 @@ def test_extract_document_fields_empty_ocr_fallback(tmp_path):
         mock_parser_llm = MagicMock()
         mock_get_parser.return_value = mock_parser_llm
 
-        result = extract_document_fields(str(dummy_img), DocumentType.NATIONAL_ID_FRONT)
+        result = extract_document_fields(key, DocumentType.NATIONAL_ID_FRONT)
 
         assert result == {}
         mock_ocr_llm.invoke.assert_called_once()
         mock_parser_llm.invoke.assert_not_called()
 
 
-def test_extract_national_id_front(tmp_path):
+def test_extract_national_id_front(fake_s3_storage):
     """End-to-end: Valid LLM outputs parse fields correctly."""
-    dummy_img = tmp_path / "id_front.jpg"
-    dummy_img.write_bytes(b"dummy image bytes")
+    key = fake_s3_storage.save_bytes("ocr-test", "id_front.jpg", b"dummy image bytes", "image/jpeg")
 
     mock_ocr_resp = MagicMock()
     mock_ocr_resp.content = "أحمد محمود علي\n29501011234567\n12 شارع النيل، الجيزة"
@@ -299,7 +294,7 @@ def test_extract_national_id_front(tmp_path):
         mock_parser_llm.invoke.return_value = mock_parser_resp
         mock_get_parser.return_value = mock_parser_llm
 
-        result = extract_document_fields(str(dummy_img), DocumentType.NATIONAL_ID_FRONT)
+        result = extract_document_fields(key, DocumentType.NATIONAL_ID_FRONT)
 
         assert isinstance(result, dict)
         assert result["national_id"] == "29501011234567"
@@ -307,10 +302,9 @@ def test_extract_national_id_front(tmp_path):
         assert result["address"] == "12 شارع النيل، الجيزة"
 
 
-def test_extract_handles_markdown_code_fence(tmp_path):
+def test_extract_handles_markdown_code_fence(fake_s3_storage):
     """End-to-end: Markdown-wrapped JSON in parser LLM response is stripped and parsed."""
-    dummy_img = tmp_path / "id_front_fence.jpg"
-    dummy_img.write_bytes(b"dummy image bytes")
+    key = fake_s3_storage.save_bytes("ocr-test", "id_front_fence.jpg", b"dummy image bytes", "image/jpeg")
 
     mock_ocr_resp = MagicMock()
     mock_ocr_resp.content = "محمود سمير\n29001011234567\nالإسكندرية"
@@ -332,16 +326,15 @@ def test_extract_handles_markdown_code_fence(tmp_path):
         mock_parser_llm.invoke.return_value = mock_parser_resp
         mock_get_parser.return_value = mock_parser_llm
 
-        result = extract_document_fields(str(dummy_img), DocumentType.NATIONAL_ID_FRONT)
+        result = extract_document_fields(key, DocumentType.NATIONAL_ID_FRONT)
 
         assert result["national_id"] == "29001011234567"
         assert result["name"] == "محمود سمير"
 
 
-def test_extract_returns_invalid_json(tmp_path):
+def test_extract_returns_invalid_json(fake_s3_storage):
     """End-to-end: Parser LLM returning garbage handles gracefully and returns empty dict."""
-    dummy_img = tmp_path / "garbage.jpg"
-    dummy_img.write_bytes(b"dummy image bytes")
+    key = fake_s3_storage.save_bytes("ocr-test", "garbage.jpg", b"dummy image bytes", "image/jpeg")
 
     mock_ocr_resp = MagicMock()
     mock_ocr_resp.content = "Some raw text"
@@ -359,15 +352,14 @@ def test_extract_returns_invalid_json(tmp_path):
         mock_parser_llm.invoke.return_value = mock_parser_resp
         mock_get_parser.return_value = mock_parser_llm
 
-        result = extract_document_fields(str(dummy_img), DocumentType.NATIONAL_ID_FRONT)
+        result = extract_document_fields(key, DocumentType.NATIONAL_ID_FRONT)
 
         assert result == {}
 
 
-def test_extract_dynamic_mime_type(tmp_path):
+def test_extract_dynamic_mime_type(fake_s3_storage):
     """Verify MIME type is dynamically guessed from file extension (e.g. image/png)."""
-    dummy_png = tmp_path / "sample.png"
-    dummy_png.write_bytes(b"png data")
+    key = fake_s3_storage.save_bytes("ocr-test", "sample.png", b"png data", "image/png")
 
     mock_ocr_resp = MagicMock()
     mock_ocr_resp.content = "transcribed text"
@@ -385,7 +377,7 @@ def test_extract_dynamic_mime_type(tmp_path):
         mock_parser_llm.invoke.return_value = mock_parser_resp
         mock_get_parser.return_value = mock_parser_llm
 
-        extract_document_fields(str(dummy_png), DocumentType.NATIONAL_ID_FRONT)
+        extract_document_fields(key, DocumentType.NATIONAL_ID_FRONT)
 
         # Inspect the message sent to vision invoke
         call_args = mock_ocr_llm.invoke.call_args[0][0]

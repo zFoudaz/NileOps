@@ -1,27 +1,8 @@
 import io
-import os
-import shutil
 import uuid
-from pathlib import Path
 import pytest
 from PIL import Image
 from app.models.enums import DocumentType
-
-
-@pytest.fixture(autouse=True)
-def cleanup_uploads():
-    upload_path = Path("uploads")
-    existing_items = set(upload_path.iterdir()) if upload_path.exists() else set()
-    yield
-    if upload_path.exists():
-        for item in set(upload_path.iterdir()) - existing_items:
-            if item.is_dir():
-                shutil.rmtree(item, ignore_errors=True)
-            else:
-                try:
-                    item.unlink()
-                except OSError:
-                    pass
 
 
 def get_auth_token(client, email="doc_customer@example.com", name="Doc Customer"):
@@ -44,7 +25,7 @@ def make_test_image(format="JPEG"):
     return buf.getvalue()
 
 
-def test_upload_document(client):
+def test_upload_document(client, fake_s3_storage):
     """POST /api/requests/{id}/documents -> 201, file saved, Document created."""
     token = get_auth_token(client, email="doc_uploader@example.com")
     headers = {"Authorization": f"Bearer {token}"}
@@ -77,7 +58,7 @@ def test_upload_document(client):
     assert doc_data["document_type"] == DocumentType.NATIONAL_ID_FRONT.value
     assert doc_data["ocr_required"] is True
     assert doc_data["ocr_completed"] is False
-    assert os.path.exists(doc_data["file_path"])
+    assert fake_s3_storage.read_bytes(doc_data["file_path"]) == img_bytes
 
     # Verify request detail now includes this document
     get_resp = client.get(f"/api/requests/{req_id}", headers=headers)

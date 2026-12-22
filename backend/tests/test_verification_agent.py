@@ -1,4 +1,5 @@
 from datetime import date
+import io
 import json
 from pathlib import Path
 import uuid
@@ -100,8 +101,13 @@ def _seed_credit_request(db_session, income_path: str):
     return req, income_doc
 
 
-def test_agent_happy_path_receives_image_directly_and_accepts(db_session):
-    income_path = str(_sample_doc("card_issuance/credit/proof_of_income.png"))
+def test_agent_happy_path_receives_image_directly_and_accepts(db_session, fake_s3_storage):
+    income_path = fake_s3_storage.save_bytes(
+        "sample",
+        "proof_of_income.png",
+        _sample_doc("card_issuance/credit/proof_of_income.png").read_bytes(),
+        "image/png",
+    )
     req, income_doc = _seed_credit_request(db_session, income_path)
 
     tool_turn = AIMessage(
@@ -198,8 +204,13 @@ def test_agent_happy_path_receives_image_directly_and_accepts(db_session):
     assert len(result.out_of_band_checklist) >= 2
 
 
-def test_agent_failsafe_overrides_optimistic_vlm_on_math_or_nid_failure(db_session):
-    income_path = str(_sample_doc("card_issuance/credit/proof_of_income.png"))
+def test_agent_failsafe_overrides_optimistic_vlm_on_math_or_nid_failure(db_session, fake_s3_storage):
+    income_path = fake_s3_storage.save_bytes(
+        "sample",
+        "proof_of_income.png",
+        _sample_doc("card_issuance/credit/proof_of_income.png").read_bytes(),
+        "image/png",
+    )
     req, income_doc = _seed_credit_request(db_session, income_path)
 
     tool_turn = AIMessage(
@@ -268,17 +279,18 @@ def test_agent_failsafe_overrides_optimistic_vlm_on_math_or_nid_failure(db_sessi
     assert "مقبول" not in result.summary_ar
 
 
-def test_agent_guardrail_executes_skipped_tools_and_catches_photoshop_exif(db_session, tmp_path):
-    ps_path = tmp_path / "forged_income.jpg"
+def test_agent_guardrail_executes_skipped_tools_and_catches_photoshop_exif(db_session, fake_s3_storage):
+    ps_buf = io.BytesIO()
     img = Image.new("RGB", (500, 500), color=(255, 255, 255))
     draw = ImageDraw.Draw(img)
     for x in range(20, 480, 40):
         draw.rectangle([x, 40, x + 20, 460], fill=(20, 40, 80))
     exif = img.getexif()
     exif[305] = "Adobe Photoshop CC"
-    img.save(ps_path, exif=exif)
+    img.save(ps_buf, format="JPEG", exif=exif)
+    ps_key = fake_s3_storage.save_bytes("agent-test", "forged_income.jpg", ps_buf.getvalue(), "image/jpeg")
 
-    req, income_doc = _seed_credit_request(db_session, str(ps_path))
+    req, income_doc = _seed_credit_request(db_session, ps_key)
 
     # VLM tries to skip ALL tools and directly return accepted!
     skipped_final = AIMessage(
@@ -326,8 +338,13 @@ def test_agent_guardrail_executes_skipped_tools_and_catches_photoshop_exif(db_se
     assert "تم رفض" in result.summary_ar
 
 
-def test_agent_handles_unparseable_output_and_kb_offline_fallback(db_session):
-    income_path = str(_sample_doc("card_issuance/credit/proof_of_income.png"))
+def test_agent_handles_unparseable_output_and_kb_offline_fallback(db_session, fake_s3_storage):
+    income_path = fake_s3_storage.save_bytes(
+        "sample",
+        "proof_of_income.png",
+        _sample_doc("card_issuance/credit/proof_of_income.png").read_bytes(),
+        "image/png",
+    )
     req, income_doc = _seed_credit_request(db_session, income_path)
 
     kb_call = AIMessage(

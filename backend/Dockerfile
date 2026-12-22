@@ -16,8 +16,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . .
 
-# Ensure uploads directory exists and entrypoint script has execution rights
-RUN mkdir -p uploads && chmod +x entrypoint.sh
+# Ensure entrypoint script has execution rights
+RUN chmod +x entrypoint.sh
 
 EXPOSE 8000
 

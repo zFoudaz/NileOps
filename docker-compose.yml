@@ -70,8 +70,6 @@ services:
       - KNOWLEDGE_BASE_DIR=${KNOWLEDGE_BASE_DIR:-knowledge_base}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - OPENAI_BASE_URL=${OPENAI_BASE_URL:-}
-      - UPLOAD_DIR=uploads
-      - STORAGE_BACKEND=${STORAGE_BACKEND:-s3}
       - S3_ENDPOINT_URL=${S3_ENDPOINT_URL:-http://rustfs:9000}
       - S3_REGION=${S3_REGION:-us-east-1}
       - S3_BUCKET_NAME=${S3_BUCKET_NAME:-nileops-documents}
@@ -157,8 +155,6 @@ services:
       - PROCESSING_TIMEOUT_SECONDS=${PROCESSING_TIMEOUT_SECONDS:-300}
       - OPENAI_API_KEY=${OPENAI_API_KEY:-}
       - OPENAI_BASE_URL=${OPENAI_BASE_URL:-}
-      - UPLOAD_DIR=uploads
-      - STORAGE_BACKEND=${STORAGE_BACKEND:-s3}
       - S3_ENDPOINT_URL=${S3_ENDPOINT_URL:-http://rustfs:9000}
       - S3_REGION=${S3_REGION:-us-east-1}
       - S3_BUCKET_NAME=${S3_BUCKET_NAME:-nileops-documents}

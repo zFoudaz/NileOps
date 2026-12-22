@@ -152,11 +152,8 @@ def test_get_nonexistent_request(client):
     assert resp.status_code == 404
 
 
-def test_delete_own_request(client, tmp_path, monkeypatch):
+def test_delete_own_request(client, fake_s3_storage):
     """DELETE /api/requests/{id} -> 204, request and files deleted."""
-    from app.config import settings
-    monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
-
     token = get_auth_token(client, email="del_owner@example.com")
     headers = {"Authorization": f"Bearer {token}"}
 
@@ -167,11 +164,8 @@ def test_delete_own_request(client, tmp_path, monkeypatch):
     )
     req_id = create_resp.json()["id"]
 
-    # Create dummy upload directory
-    req_upload_dir = tmp_path / req_id
-    req_upload_dir.mkdir(parents=True, exist_ok=True)
-    dummy_file = req_upload_dir / "test.png"
-    dummy_file.write_text("dummy")
+    # Seed dummy document object in fake S3 storage
+    key = fake_s3_storage.save_bytes(req_id, "test.png", b"dummy", "image/png")
 
     del_resp = client.delete(f"/api/requests/{req_id}", headers=headers)
     assert del_resp.status_code == 204
@@ -181,7 +175,8 @@ def test_delete_own_request(client, tmp_path, monkeypatch):
     assert get_resp.status_code == 404
 
     # Verify files were cleaned up
-    assert not req_upload_dir.exists()
+    with pytest.raises(FileNotFoundError):
+        fake_s3_storage.read_bytes(key)
 
 
 def test_delete_other_customer_request(client):
@@ -229,14 +224,11 @@ def test_delete_processing_request(client, db_session):
     assert "Cannot delete request while it is processing" in del_resp.json()["detail"]
 
 
-def test_delete_stale_processing_request(client, db_session, tmp_path, monkeypatch):
+def test_delete_stale_processing_request(client, db_session):
     """DELETE /api/requests/{id} when status=processing is stale -> 204."""
     from datetime import datetime, timedelta, timezone
-    from app.config import settings
     from app.models.request import Request
     from app.models.enums import RequestStatus
-
-    monkeypatch.setattr(settings, "UPLOAD_DIR", str(tmp_path))
 
     token = get_auth_token(client, email="del_stale_proc@example.com")
     headers = {"Authorization": f"Bearer {token}"}

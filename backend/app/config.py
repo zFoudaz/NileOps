@@ -41,8 +41,6 @@ class Settings(BaseSettings):
     OPENAI_BASE_URL: str = ""
     LLM_TIMEOUT_SECONDS: int = 120
     PROCESSING_TIMEOUT_SECONDS: int = 300
-    UPLOAD_DIR: str = "uploads"
-    STORAGE_BACKEND: str = "local"  # "local" | "s3"
     S3_ENDPOINT_URL: str = ""
     S3_REGION: str = "us-east-1"
     S3_BUCKET_NAME: str = "nileops-documents"

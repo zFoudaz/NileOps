@@ -1,4 +1,5 @@
 from datetime import date
+import io
 from pathlib import Path
 
 from PIL import Image, ImageDraw
@@ -27,55 +28,67 @@ def _sample_doc(rel_path: str) -> Path:
     raise FileNotFoundError(rel_path)
 
 
-def test_forensics_passes_on_sample_documents():
-    income_path = _sample_doc("card_issuance/credit/proof_of_income.png")
-    guar_path = _sample_doc("card_issuance/credit/guarantee_proof.png")
+def test_forensics_passes_on_sample_documents(fake_s3_storage):
+    income_key = fake_s3_storage.save_bytes(
+        "sample",
+        "proof_of_income.png",
+        _sample_doc("card_issuance/credit/proof_of_income.png").read_bytes(),
+        "image/png",
+    )
+    guar_key = fake_s3_storage.save_bytes(
+        "sample",
+        "guarantee_proof.png",
+        _sample_doc("card_issuance/credit/guarantee_proof.png").read_bytes(),
+        "image/png",
+    )
 
-    res_income = run_image_forensics_check(str(income_path))
+    res_income = run_image_forensics_check(income_key)
     assert res_income["passed"] is True
     assert all(c["status"] == "pass" for c in res_income["checks"])
 
-    res_guar = run_image_forensics_check(str(guar_path))
+    res_guar = run_image_forensics_check(guar_key)
     assert res_guar["passed"] is True
     assert all(c["status"] == "pass" for c in res_guar["checks"])
 
 
-def test_forensics_fails_on_tiny_blank_corrupt_and_photoshop_exif(tmp_path):
+def test_forensics_fails_on_tiny_blank_corrupt_and_photoshop_exif(fake_s3_storage):
     # 1. Missing / corrupt
-    missing = run_image_forensics_check(str(tmp_path / "does_not_exist.png"))
+    missing = run_image_forensics_check("missing/does_not_exist.png")
     assert missing["passed"] is False
 
-    corrupt = tmp_path / "corrupt.jpg"
-    corrupt.write_bytes(b"not an image")
-    assert run_image_forensics_check(str(corrupt))["passed"] is False
+    corrupt_key = fake_s3_storage.save_bytes("forensics-test", "corrupt.jpg", b"not an image", "image/jpeg")
+    assert run_image_forensics_check(corrupt_key)["passed"] is False
 
     # 2. Tiny (< 300px)
-    tiny = tmp_path / "tiny.png"
+    tiny_buf = io.BytesIO()
     img_tiny = Image.new("RGB", (120, 120), color=(255, 255, 255))
     ImageDraw.Draw(img_tiny).line([(0, 0), (120, 120)], fill=(0, 0, 0), width=3)
-    img_tiny.save(tiny)
-    res_tiny = run_image_forensics_check(str(tiny))
+    img_tiny.save(tiny_buf, format="PNG")
+    tiny_key = fake_s3_storage.save_bytes("forensics-test", "tiny.png", tiny_buf.getvalue(), "image/png")
+    res_tiny = run_image_forensics_check(tiny_key)
     assert res_tiny["passed"] is False
     assert any(c["name"] == "image_resolution" and c["status"] == "fail" for c in res_tiny["checks"])
 
     # 3. Blank / flat image (low edge variance)
-    blank = tmp_path / "blank.png"
-    Image.new("RGB", (500, 500), color=(240, 240, 240)).save(blank)
-    res_blank = run_image_forensics_check(str(blank))
+    blank_buf = io.BytesIO()
+    Image.new("RGB", (500, 500), color=(240, 240, 240)).save(blank_buf, format="PNG")
+    blank_key = fake_s3_storage.save_bytes("forensics-test", "blank.png", blank_buf.getvalue(), "image/png")
+    res_blank = run_image_forensics_check(blank_key)
     assert res_blank["passed"] is False
     assert any(c["name"] == "image_sharpness" and c["status"] == "fail" for c in res_blank["checks"])
 
     # 4. Photoshop EXIF Software tag
-    ps_img_path = tmp_path / "edited.jpg"
+    ps_buf = io.BytesIO()
     ps_img = Image.new("RGB", (500, 500), color=(255, 255, 255))
     draw = ImageDraw.Draw(ps_img)
     for x in range(20, 480, 40):
         draw.rectangle([x, 40, x + 20, 460], fill=(20, 40, 80))
     exif = ps_img.getexif()
     exif[305] = "Adobe Photoshop 25.0 (Windows)"
-    ps_img.save(ps_img_path, exif=exif)
+    ps_img.save(ps_buf, format="JPEG", exif=exif)
+    ps_key = fake_s3_storage.save_bytes("forensics-test", "edited.jpg", ps_buf.getvalue(), "image/jpeg")
 
-    res_ps = run_image_forensics_check(str(ps_img_path))
+    res_ps = run_image_forensics_check(ps_key)
     assert res_ps["passed"] is False
     assert any(c["name"] == "metadata_tampering" and c["status"] == "fail" for c in res_ps["checks"])
 
