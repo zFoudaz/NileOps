@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" fill="none" role="img" aria-label="NileOps Icon">
+  <title>NileOps Icon</title>
+  <defs>
+    <clipPath id="nileops-crest-light">
+      <path d="M 64.00 8.00 L 112.50 36.00 L 112.50 88.50 L 15.50 88.50 L 15.50 36.00 Z" />
+    </clipPath>
+  </defs>
+  <g>
+    <g clip-path="url(#nileops-crest-light)" fill="#0e4f4c">
+      <path d="M 52.80 14.47 L 64.00 8.00 L 95.10 25.95 L 95.10 62.58 L 83.90 69.04 L 83.90 32.42 L 64.00 20.93 L 64.00 20.93 Z" />
+      <path d="M 15.50 36.00 L 46.60 18.05 L 77.70 36.00 L 77.70 48.93 L 46.60 30.98 L 15.50 48.93 Z" />
+      <path d="M 15.50 88.50 L 15.50 57.17 L 34.31 46.30 L 85.00 75.57 L 101.30 66.16 L 101.30 29.53 L 112.50 36.00 L 112.50 72.62 L 85.00 88.50 L 44.10 64.89 L 44.10 88.50 L 32.90 88.50 L 32.90 60.05 L 26.70 63.63 L 26.70 88.50 Z" />
+      <path d="M 97.40 88.50 L 112.50 79.78 L 112.50 88.50 Z" />
+    </g>
+    <g fill="#b8862b">
+      <path d="M 19.83 94.50 L 108.17 94.50 L 92.58 103.50 L 35.42 103.50 Z" />
+      <path d="M 44.95 109.00 L 83.05 109.00 L 64.00 120.00 Z" />
+    </g>
+  </g>
+</svg>
