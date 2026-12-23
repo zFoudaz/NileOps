@@ -23,8 +23,8 @@ def ocr_workflow_id(request_id: UUID | str) -> str:
     return f"ocr-process-{request_id}"
 
 
-def build_temporal_connect_kwargs() -> Dict[str, Any]:
-    """Build keyword arguments for Client.connect() from current settings."""
+async def connect_temporal_client() -> Client:
+    """Connect to the configured Temporal server or Temporal Cloud endpoint."""
     api_key = (settings.TEMPORAL_API_KEY or "").strip()
     namespace = settings.TEMPORAL_NAMESPACE.strip()
     kwargs: Dict[str, Any] = {"namespace": namespace}
@@ -36,19 +36,7 @@ def build_temporal_connect_kwargs() -> Dict[str, Any]:
     elif settings.TEMPORAL_TLS:
         kwargs["tls"] = True
 
-    return kwargs
-
-
-async def connect_temporal_client() -> Client:
-    """Connect to the configured Temporal server or Temporal Cloud endpoint."""
-    return await Client.connect(
-        settings.TEMPORAL_ADDRESS.strip(),
-        **build_temporal_connect_kwargs(),
-    )
-
-
-async def _connect_new_client() -> Client:
-    return await connect_temporal_client()
+    return await Client.connect(settings.TEMPORAL_ADDRESS.strip(), **kwargs)
 
 
 async def _get_or_connect_client() -> Client:
@@ -64,10 +52,10 @@ async def _get_or_connect_client() -> Client:
             _connect_lock = asyncio.Lock()
         async with _connect_lock:
             if _client is None:
-                _client = await _connect_new_client()
+                _client = await connect_temporal_client()
             return _client
 
-    return await _connect_new_client()
+    return await connect_temporal_client()
 
 
 async def init_temporal_client() -> Optional[Client]:
@@ -101,72 +89,70 @@ def _run_async(coro: Any, timeout: float = 10.0) -> Any:
     return asyncio.run(coro)
 
 
-async def _start_ocr_workflow_async(request_id: UUID) -> str:
-    client = await _get_or_connect_client()
-    workflow_id = ocr_workflow_id(request_id)
-    handle = await client.start_workflow(
-        OcrProcessingWorkflow.run,
-        str(request_id),
-        id=workflow_id,
-        task_queue=settings.TEMPORAL_TASK_QUEUE,
-        id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
-        id_conflict_policy=WorkflowIDConflictPolicy.FAIL,
-    )
-    return handle.id
-
-
 def start_ocr_workflow(request_id: UUID) -> str:
     """Start the Temporal OCR workflow for a request (safe from sync FastAPI routes)."""
-    return _run_async(_start_ocr_workflow_async(request_id))
+    async def _start() -> str:
+        client = await _get_or_connect_client()
+        workflow_id = ocr_workflow_id(request_id)
+        handle = await client.start_workflow(
+            OcrProcessingWorkflow.run,
+            str(request_id),
+            id=workflow_id,
+            task_queue=settings.TEMPORAL_TASK_QUEUE,
+            id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
+            id_conflict_policy=WorkflowIDConflictPolicy.FAIL,
+        )
+        return handle.id
 
-
-async def _get_ocr_workflow_status_async(request_id: UUID) -> Optional[Dict[str, Any]]:
-    workflow_id = ocr_workflow_id(request_id)
-    try:
-        client = await asyncio.wait_for(_get_or_connect_client(), timeout=3.0)
-    except Exception as exc:
-        logger.warning("Temporal client unavailable while inspecting %s: %s", workflow_id, exc)
-        return {"workflow_id": workflow_id, "workflow_status": "unknown"}
-
-    handle = client.get_workflow_handle(workflow_id)
-    try:
-        desc = await handle.describe(rpc_timeout=timedelta(seconds=2))
-    except RPCError as exc:
-        if exc.status == RPCStatusCode.NOT_FOUND:
-            return None
-        logger.warning("Temporal describe failed for %s: %s", workflow_id, exc)
-        return {"workflow_id": workflow_id, "workflow_status": "unknown"}
-    except Exception as exc:
-        logger.warning("Unexpected error describing workflow %s: %s", workflow_id, exc)
-        return {"workflow_id": workflow_id, "workflow_status": "unknown"}
-
-    status_name = desc.status.name.lower() if desc.status is not None else "unknown"
-    result: Dict[str, Any] = {
-        "workflow_id": desc.id,
-        "run_id": desc.run_id,
-        "workflow_status": status_name,
-        "started_at": desc.start_time,
-        "closed_at": desc.close_time,
-    }
-
-    if desc.status in (
-        WorkflowExecutionStatus.RUNNING,
-        WorkflowExecutionStatus.COMPLETED,
-        WorkflowExecutionStatus.FAILED,
-    ):
-        try:
-            progress = await handle.query(
-                OcrProcessingWorkflow.get_progress,
-                rpc_timeout=timedelta(seconds=1.5),
-            )
-            if isinstance(progress, dict):
-                result.update(progress)
-        except Exception as exc:
-            logger.debug("Skipping Temporal progress query for %s: %s", workflow_id, exc)
-
-    return result
+    return _run_async(_start())
 
 
 def get_ocr_workflow_status(request_id: UUID) -> Optional[Dict[str, Any]]:
     """Return live Temporal workflow description + progress query, or None if never started."""
-    return _run_async(_get_ocr_workflow_status_async(request_id))
+    async def _get_status() -> Optional[Dict[str, Any]]:
+        workflow_id = ocr_workflow_id(request_id)
+        try:
+            client = await asyncio.wait_for(_get_or_connect_client(), timeout=3.0)
+        except Exception as exc:
+            logger.warning("Temporal client unavailable while inspecting %s: %s", workflow_id, exc)
+            return {"workflow_id": workflow_id, "workflow_status": "unknown"}
+
+        handle = client.get_workflow_handle(workflow_id)
+        try:
+            desc = await handle.describe(rpc_timeout=timedelta(seconds=2))
+        except RPCError as exc:
+            if exc.status == RPCStatusCode.NOT_FOUND:
+                return None
+            logger.warning("Temporal describe failed for %s: %s", workflow_id, exc)
+            return {"workflow_id": workflow_id, "workflow_status": "unknown"}
+        except Exception as exc:
+            logger.warning("Unexpected error describing workflow %s: %s", workflow_id, exc)
+            return {"workflow_id": workflow_id, "workflow_status": "unknown"}
+
+        status_name = desc.status.name.lower() if desc.status is not None else "unknown"
+        result: Dict[str, Any] = {
+            "workflow_id": desc.id,
+            "run_id": desc.run_id,
+            "workflow_status": status_name,
+            "started_at": desc.start_time,
+            "closed_at": desc.close_time,
+        }
+
+        if desc.status in (
+            WorkflowExecutionStatus.RUNNING,
+            WorkflowExecutionStatus.COMPLETED,
+            WorkflowExecutionStatus.FAILED,
+        ):
+            try:
+                progress = await handle.query(
+                    OcrProcessingWorkflow.get_progress,
+                    rpc_timeout=timedelta(seconds=1.5),
+                )
+                if isinstance(progress, dict):
+                    result.update(progress)
+            except Exception as exc:
+                logger.debug("Skipping Temporal progress query for %s: %s", workflow_id, exc)
+
+        return result
+
+    return _run_async(_get_status())

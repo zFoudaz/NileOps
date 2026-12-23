@@ -315,36 +315,53 @@ def test_ocr_workflow_resets_status_on_fatal_error(db_session, tmp_path):
 # Temporal Client / Worker Connection Tests
 # ---------------------------------------------------------------------------
 
-def test_build_temporal_connect_kwargs_local_defaults(monkeypatch):
+def test_connect_temporal_client_local_defaults(monkeypatch):
+    monkeypatch.setattr(settings, "TEMPORAL_ADDRESS", "localhost:7233")
     monkeypatch.setattr(settings, "TEMPORAL_NAMESPACE", "default")
     monkeypatch.setattr(settings, "TEMPORAL_API_KEY", "")
     monkeypatch.setattr(settings, "TEMPORAL_TLS", False)
 
-    assert temporal_client.build_temporal_connect_kwargs() == {"namespace": "default"}
+    mock_connect = AsyncMock(return_value=object())
+    with patch("app.temporal.client.Client.connect", mock_connect):
+        asyncio.run(temporal_client.connect_temporal_client())
+
+    mock_connect.assert_awaited_once_with("localhost:7233", namespace="default")
 
 
-def test_build_temporal_connect_kwargs_with_api_key_enables_tls_and_metadata(monkeypatch):
+def test_connect_temporal_client_with_api_key_enables_tls_and_metadata(monkeypatch):
+    monkeypatch.setattr(settings, "TEMPORAL_ADDRESS", " cloud.temporal.io:7233 ")
     monkeypatch.setattr(settings, "TEMPORAL_NAMESPACE", " my-ns.abc12 ")
     monkeypatch.setattr(settings, "TEMPORAL_API_KEY", "  secret-key  ")
     monkeypatch.setattr(settings, "TEMPORAL_TLS", False)
 
-    assert temporal_client.build_temporal_connect_kwargs() == {
-        "namespace": "my-ns.abc12",
-        "api_key": "secret-key",
-        "tls": True,
-        "rpc_metadata": {"temporal-namespace": "my-ns.abc12"},
-    }
+    mock_connect = AsyncMock(return_value=object())
+    with patch("app.temporal.client.Client.connect", mock_connect):
+        asyncio.run(temporal_client.connect_temporal_client())
+
+    mock_connect.assert_awaited_once_with(
+        "cloud.temporal.io:7233",
+        namespace="my-ns.abc12",
+        api_key="secret-key",
+        tls=True,
+        rpc_metadata={"temporal-namespace": "my-ns.abc12"},
+    )
 
 
-def test_build_temporal_connect_kwargs_tls_without_api_key(monkeypatch):
+def test_connect_temporal_client_tls_without_api_key(monkeypatch):
+    monkeypatch.setattr(settings, "TEMPORAL_ADDRESS", "tls.temporal.local:7233")
     monkeypatch.setattr(settings, "TEMPORAL_NAMESPACE", "prod-ns")
     monkeypatch.setattr(settings, "TEMPORAL_API_KEY", "   ")
     monkeypatch.setattr(settings, "TEMPORAL_TLS", True)
 
-    assert temporal_client.build_temporal_connect_kwargs() == {
-        "namespace": "prod-ns",
-        "tls": True,
-    }
+    mock_connect = AsyncMock(return_value=object())
+    with patch("app.temporal.client.Client.connect", mock_connect):
+        asyncio.run(temporal_client.connect_temporal_client())
+
+    mock_connect.assert_awaited_once_with(
+        "tls.temporal.local:7233",
+        namespace="prod-ns",
+        tls=True,
+    )
 
 
 def test_connect_temporal_client_and_worker_use_cloud_kwargs(monkeypatch):
