@@ -15,6 +15,7 @@ from app.services.verification.agent import (
     deserialize_messages,
     extract_json_dict,
     finalize_document_verification,
+    run_document_verification_agent,
     run_verifier_llm_turn,
     serialize_ai_message,
 )
@@ -377,6 +378,184 @@ def test_finalize_document_verification_and_to_dict_and_extract_json():
     assert result.extracted_fields["holder_name"] == "أحمد"
     assert result.model_name == "test-model"
     assert result.to_dict()["verdict"] == "rejected"
+
+
+def test_run_document_verification_agent_ignores_extra_and_internal_tool_args(
+    db_session, fake_s3_storage
+):
+    from datetime import date
+    import io
+    import json
+    from PIL import Image, ImageDraw
+
+    buf = io.BytesIO()
+    img = Image.new("RGB", (500, 500), color=(255, 255, 255))
+    draw = ImageDraw.Draw(img)
+    for x in range(20, 480, 40):
+        draw.rectangle([x, 40, x + 20, 460], fill=(20, 40, 80))
+    img.save(buf, format="PNG")
+    income_path = fake_s3_storage.save_bytes(
+        "step-test", "clean_income.png", buf.getvalue(), "image/png"
+    )
+
+    user = User(
+        name="محمد محمد أحمد حسنين",
+        email="extra_args_test@example.com",
+        password_hash=get_password_hash("Password123!"),
+        role=UserRole.CUSTOMER,
+    )
+    db_session.add(user)
+    db_session.flush()
+
+    req = Request(
+        customer_id=user.id,
+        request_type=RequestType.CARD_ISSUANCE,
+        sub_type="credit",
+        status=RequestStatus.PENDING_REVIEW,
+    )
+    db_session.add(req)
+    db_session.flush()
+
+    db_session.add_all(
+        [
+            Document(
+                request_id=req.id,
+                document_type=DocumentType.NATIONAL_ID_FRONT,
+                file_path="uploads/id_front.png",
+                ocr_required=True,
+                ocr_completed=True,
+                extracted_data={
+                    "name": "محمد محمد أحمد حسنين",
+                    "national_id": "29810150101235",
+                },
+            ),
+            Document(
+                request_id=req.id,
+                document_type=DocumentType.NATIONAL_ID_BACK,
+                file_path="uploads/id_back.png",
+                ocr_required=True,
+                ocr_completed=True,
+                extracted_data={"job": "مهندس برمجيات"},
+            ),
+        ]
+    )
+    income_doc = Document(
+        request_id=req.id,
+        document_type=DocumentType.PROOF_OF_INCOME,
+        file_path=income_path,
+        ocr_required=False,
+        ocr_completed=False,
+    )
+    db_session.add(income_doc)
+    db_session.commit()
+    db_session.refresh(req)
+    db_session.refresh(income_doc)
+
+    tool_turn = AIMessage(
+        content="",
+        tool_calls=[
+            {"id": "c1", "name": "run_image_forensics", "args": {"file_path": "evil.png"}},
+            {
+                "id": "c2",
+                "name": "verify_dates_and_freshness",
+                "args": {
+                    "document_subtype": "hr_salary_letter",
+                    "issue_date": "2026-12-01",
+                    "today_iso": "1999-01-01",
+                    "request_type": "other",
+                },
+            },
+            {
+                "id": "c3",
+                "name": "verify_math_and_policy",
+                "args": {
+                    "document_subtype": "hr_salary_letter",
+                    "basic_salary": 20000,
+                    "allowances": 5000,
+                    "gross_salary": 25000,
+                    "deductions": 2000,
+                    "net_salary": 23000,
+                    "currency": "EGP",
+                    "document_type": "guarantee_proof",
+                },
+            },
+            {
+                "id": "c4",
+                "name": "cross_check_customer_identity",
+                "args": {
+                    "holder_name": "محمد محمد أحمد حسنين",
+                    "national_id": "29810150101235",
+                    "document_subtype": "hr_salary_letter",
+                    "reference_identity": {"ref_name": "attacker"},
+                    "extra_flag": True,
+                },
+            },
+            {
+                "id": "c5",
+                "name": "search_bank_policy_kb",
+                "args": {"query": "credit", "db": "bad", "embeddings": "bad", "top_k": 5},
+            },
+        ],
+    )
+    final_turn = AIMessage(
+        content=json.dumps(
+            {
+                "visual_assessment": {
+                    "is_expected_document_type": True,
+                    "detected_subtype": "hr_salary_letter",
+                    "has_letterhead": True,
+                    "has_official_stamp": True,
+                    "has_signature": True,
+                    "is_legible": True,
+                    "is_complete_frame": True,
+                    "tampering_suspected": False,
+                },
+                "extracted_fields": {
+                    "holder_name": "محمد محمد أحمد حسنين",
+                    "national_id": "29810150101235",
+                    "issue_date": "2026-12-01",
+                    "net_salary": 23000,
+                },
+                "verdict": "accepted",
+                "summary_ar": "تم قبول المستند.",
+            },
+            ensure_ascii=False,
+        )
+    )
+
+    class TwoTurnLLM:
+        def __init__(self):
+            self.responses = [tool_turn, final_turn]
+            self.invocations = []
+
+        def bind_tools(self, tools):
+            return self
+
+        def invoke(self, messages):
+            self.invocations.append(messages)
+            return self.responses.pop(0)
+
+    llm = TwoTurnLLM()
+    with patch("app.services.verification.tools.retrieve_knowledge", return_value=[]):
+        result = run_document_verification_agent(
+            db=db_session,
+            request=req,
+            document=income_doc,
+            llm=llm,
+            today=date(2026, 12, 15),
+        )
+
+    assert result.verdict == "accepted"
+    assert set(result.tools_used) == {
+        "run_image_forensics",
+        "verify_dates_and_freshness",
+        "verify_math_and_policy",
+        "cross_check_customer_identity",
+        "search_bank_policy_kb",
+    }
+    tool_msgs = [m for m in llm.invocations[1] if isinstance(m, ToolMessage)]
+    assert len(tool_msgs) == 5
+    assert all("Tool execution error" not in m.content for m in tool_msgs)
 
 
 def test_verification_package_has_zero_temporal_imports():

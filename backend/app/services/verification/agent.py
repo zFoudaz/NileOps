@@ -430,22 +430,42 @@ def _dispatch_tool_call(
             request_type=ctx["request_type"],
             sub_type=ctx["sub_type"],
             today_iso=ctx["today_iso"],
-            **tool_args,
+            document_subtype=tool_args.get("document_subtype") or "unknown",
+            issue_date=tool_args.get("issue_date"),
+            expiry_date=tool_args.get("expiry_date"),
+            maturity_date=tool_args.get("maturity_date"),
+            hire_date=tool_args.get("hire_date"),
         )
     elif tool_name == "verify_math_and_policy":
         res = execute_math_tool(
             document_type=ctx["document_type"],
-            **tool_args,
+            document_subtype=tool_args.get("document_subtype") or "unknown",
+            basic_salary=tool_args.get("basic_salary"),
+            allowances=tool_args.get("allowances"),
+            gross_salary=tool_args.get("gross_salary"),
+            deductions=tool_args.get("deductions"),
+            net_salary=tool_args.get("net_salary"),
+            written_net_amount_numeric=tool_args.get("written_net_amount_numeric"),
+            average_monthly_salary_deposit=tool_args.get("average_monthly_salary_deposit"),
+            guarantee_amount=tool_args.get("guarantee_amount"),
         )
     elif tool_name == "cross_check_customer_identity":
         res = execute_identity_tool(
             reference_identity=ctx["reference_identity"],
             income_employer_name=ctx["income_employer_name"],
             fallback_subtype=state_dict.get("detected_subtype"),
-            **tool_args,
+            holder_name=tool_args.get("holder_name"),
+            national_id=tool_args.get("national_id"),
+            job_title=tool_args.get("job_title"),
+            employer_name=tool_args.get("employer_name"),
+            document_subtype=tool_args.get("document_subtype"),
         )
     elif tool_name == "search_bank_policy_kb":
-        res = execute_kb_search_tool(db=db, embeddings=embeddings, **tool_args)
+        res = execute_kb_search_tool(
+            db=db,
+            query=str(tool_args.get("query") or ""),
+            embeddings=embeddings,
+        )
     else:
         return {"error": f"Unknown tool: {tool_name}"}, state_dict
 
