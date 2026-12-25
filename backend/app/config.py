@@ -51,6 +51,8 @@ class Settings(BaseSettings):
     TEMPORAL_NAMESPACE: str = "default"
     TEMPORAL_TASK_QUEUE: str = "nileops-ocr"
     TEMPORAL_MAX_CONCURRENT_ACTIVITIES: int = 4
+    TEMPORAL_VERIFICATION_TASK_QUEUE: str = "nileops-verification"
+    TEMPORAL_VERIFICATION_MAX_CONCURRENT_ACTIVITIES: int = 4
     TEMPORAL_API_KEY: str = ""
     TEMPORAL_TLS: bool = False
     WORKER_HEALTH_PORT: str = ""

@@ -1110,3 +1110,184 @@ def test_verification_workflow_fatal_error_runs_compensation(db_session, fake_s3
     assert dv_old.status == "failed"
     assert dv_old.verdict is None
     assert "Fatal finalize DB outage" in dv_old.error_message
+
+
+# ---------------------------------------------------------------------------
+# Config, Temporal Client & Dual-Queue Worker Tests
+# ---------------------------------------------------------------------------
+
+
+def test_verification_config_and_workflow_id():
+    from app.config import settings
+    from app.temporal.client import verification_workflow_id
+
+    assert settings.TEMPORAL_TASK_QUEUE == "nileops-ocr"
+    assert settings.TEMPORAL_MAX_CONCURRENT_ACTIVITIES == 4
+    assert settings.TEMPORAL_VERIFICATION_TASK_QUEUE == "nileops-verification"
+    assert settings.TEMPORAL_VERIFICATION_MAX_CONCURRENT_ACTIVITIES == 4
+    assert not hasattr(settings, "VERIFICATION_USE_TEMPORAL")
+
+    req_id = uuid.uuid4()
+    assert verification_workflow_id(req_id) == f"verify-docs-{req_id}"
+    assert verification_workflow_id(str(req_id)) == f"verify-docs-{req_id}"
+
+
+def test_start_verification_workflow_uses_verification_queue_and_execution_timeout():
+    from unittest.mock import AsyncMock, MagicMock
+    from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
+
+    from app.config import settings
+    from app.temporal.client import start_verification_workflow
+    from app.temporal.verification_workflows import DocumentVerificationWorkflow
+
+    req_id = uuid.uuid4()
+    mock_handle = MagicMock(id=f"verify-docs-{req_id}")
+    mock_client = MagicMock()
+    mock_client.start_workflow = AsyncMock(return_value=mock_handle)
+
+    with patch(
+        "app.temporal.client._get_or_connect_client",
+        new=AsyncMock(return_value=mock_client),
+    ):
+        wf_id = start_verification_workflow(req_id)
+
+    assert wf_id == f"verify-docs-{req_id}"
+    mock_client.start_workflow.assert_awaited_once_with(
+        DocumentVerificationWorkflow.run,
+        str(req_id),
+        id=f"verify-docs-{req_id}",
+        task_queue=settings.TEMPORAL_VERIFICATION_TASK_QUEUE,
+        id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
+        id_conflict_policy=WorkflowIDConflictPolicy.FAIL,
+        execution_timeout=timedelta(
+            seconds=max(settings.VERIFICATION_TIMEOUT_SECONDS * 3, 900)
+        ),
+    )
+
+
+def test_get_verification_workflow_status_handles_not_found_and_running():
+    from unittest.mock import AsyncMock, MagicMock
+    from temporalio.client import WorkflowExecutionStatus
+    from temporalio.service import RPCError, RPCStatusCode
+
+    from app.temporal.client import get_verification_workflow_status
+    from app.temporal.verification_workflows import DocumentVerificationWorkflow
+
+    req_id = uuid.uuid4()
+    wf_id = f"verify-docs-{req_id}"
+
+    # Case 1: NOT_FOUND -> None
+    not_found_handle = MagicMock()
+    not_found_handle.describe = AsyncMock(
+        side_effect=RPCError("workflow not found", RPCStatusCode.NOT_FOUND, b"")
+    )
+    not_found_client = MagicMock()
+    not_found_client.get_workflow_handle.return_value = not_found_handle
+
+    with patch(
+        "app.temporal.client._get_or_connect_client",
+        new=AsyncMock(return_value=not_found_client),
+    ):
+        assert get_verification_workflow_status(req_id) is None
+
+    not_found_client.get_workflow_handle.assert_called_once_with(wf_id)
+
+    # Case 2: RUNNING -> dict with workflow_status == "running" and progress keys
+    now = datetime.now(timezone.utc)
+    desc = MagicMock(
+        id=wf_id,
+        run_id="run-123",
+        status=WorkflowExecutionStatus.RUNNING,
+        start_time=now,
+        close_time=None,
+    )
+    progress_payload = {
+        "stage": "processing_documents",
+        "total_documents": 2,
+        "completed_documents": 1,
+        "current_document_id": "doc-2",
+        "current_document_type": "guarantee_proof",
+        "current_iteration": 3,
+        "current_step": "llm_turn",
+        "failed_documents": {},
+    }
+    running_handle = MagicMock()
+    running_handle.describe = AsyncMock(return_value=desc)
+    running_handle.query = AsyncMock(return_value=progress_payload)
+    running_client = MagicMock()
+    running_client.get_workflow_handle.return_value = running_handle
+
+    with patch(
+        "app.temporal.client._get_or_connect_client",
+        new=AsyncMock(return_value=running_client),
+    ):
+        status = get_verification_workflow_status(req_id)
+
+    assert status is not None
+    assert status["workflow_id"] == wf_id
+    assert status["run_id"] == "run-123"
+    assert status["workflow_status"] == "running"
+    assert status["started_at"] == now
+    assert status["closed_at"] is None
+    for key, value in progress_payload.items():
+        assert status[key] == value
+    running_handle.query.assert_awaited_once_with(
+        DocumentVerificationWorkflow.get_progress,
+        rpc_timeout=timedelta(seconds=1.5),
+    )
+
+
+def test_worker_registers_both_ocr_and_verification_queues(monkeypatch):
+    from unittest.mock import AsyncMock, MagicMock
+
+    from app.config import settings
+    from app.temporal import worker as temporal_worker
+    from app.temporal.verification_workflows import DocumentVerificationWorkflow
+    from app.temporal.workflows import OcrProcessingWorkflow
+
+    monkeypatch.setattr(settings, "WORKER_HEALTH_PORT", "")
+    monkeypatch.delenv("PORT", raising=False)
+
+    mock_client = MagicMock()
+    created_workers: list[MagicMock] = []
+    worker_calls: list[tuple[tuple, dict]] = []
+
+    def fake_worker(*args, **kwargs):
+        w = MagicMock()
+        w.run = AsyncMock(return_value=None)
+        created_workers.append(w)
+        worker_calls.append((args, kwargs))
+        return w
+
+    with patch(
+        "app.temporal.worker._connect_with_retry",
+        new=AsyncMock(return_value=mock_client),
+    ), patch("app.temporal.worker.Worker", side_effect=fake_worker):
+        asyncio.run(temporal_worker.run_worker())
+
+    assert len(worker_calls) == 2
+    assert len(created_workers) == 2
+
+    ocr_args, ocr_kwargs = worker_calls[0]
+    ver_args, ver_kwargs = worker_calls[1]
+
+    assert ocr_args == (mock_client,)
+    assert ocr_kwargs["task_queue"] == settings.TEMPORAL_TASK_QUEUE
+    assert ocr_kwargs["workflows"] == [OcrProcessingWorkflow]
+    assert ocr_kwargs["max_concurrent_activities"] == max(
+        1, settings.TEMPORAL_MAX_CONCURRENT_ACTIVITIES
+    )
+
+    assert ver_args == (mock_client,)
+    assert ver_kwargs["task_queue"] == settings.TEMPORAL_VERIFICATION_TASK_QUEUE
+    assert ver_kwargs["workflows"] == [DocumentVerificationWorkflow]
+    assert ver_kwargs["activities"] == ALL_VERIFICATION_ACTIVITIES
+    assert len(ver_kwargs["activities"]) == 12
+    assert ver_kwargs["max_concurrent_activities"] == max(
+        1, settings.TEMPORAL_VERIFICATION_MAX_CONCURRENT_ACTIVITIES
+    )
+    assert ocr_kwargs["activity_executor"] is not ver_kwargs["activity_executor"]
+
+    created_workers[0].run.assert_awaited_once()
+    created_workers[1].run.assert_awaited_once()
+
