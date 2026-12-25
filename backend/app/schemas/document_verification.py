@@ -4,7 +4,7 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.models.enums import DocumentType
+from app.models.enums import DocumentType, RequestStatus
 
 
 class VerificationCheckItem(BaseModel):
@@ -35,3 +35,31 @@ class DocumentVerificationResponse(BaseModel):
     updated_at: datetime
 
     model_config = ConfigDict(from_attributes=True)
+
+
+class DocumentVerificationStatusItem(BaseModel):
+    document_id: uuid.UUID
+    document_type: DocumentType
+    status: str
+    verdict: Optional[str] = None
+    detected_subtype: Optional[str] = None
+    error_message: Optional[str] = None
+
+
+class VerificationStatusResponse(BaseModel):
+    request_id: uuid.UUID
+    request_status: RequestStatus
+    workflow_id: str
+    run_id: Optional[str] = None
+    workflow_status: str
+    current_stage: Optional[str] = None
+    current_document_id: Optional[uuid.UUID] = None
+    current_document_type: Optional[DocumentType] = None
+    current_iteration: Optional[int] = None
+    current_step: Optional[str] = None
+    total_documents: int
+    completed_documents: int
+    pending_documents: int
+    started_at: Optional[datetime] = None
+    closed_at: Optional[datetime] = None
+    documents: List[DocumentVerificationStatusItem] = Field(default_factory=list)

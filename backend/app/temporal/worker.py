@@ -16,6 +16,8 @@ from app.temporal.activities import (
     reset_ocr_request_status,
 )
 from app.temporal.client import connect_temporal_client
+from app.temporal.verification_activities import ALL_VERIFICATION_ACTIVITIES
+from app.temporal.verification_workflows import DocumentVerificationWorkflow
 from app.temporal.workflows import OcrProcessingWorkflow
 
 logging.basicConfig(
@@ -141,10 +143,18 @@ async def run_worker() -> None:
 
     try:
         client = await _connect_with_retry()
-        max_workers = max(1, settings.TEMPORAL_MAX_CONCURRENT_ACTIVITIES)
+        ocr_max_workers = max(1, settings.TEMPORAL_MAX_CONCURRENT_ACTIVITIES)
+        verification_max_workers = max(
+            1, settings.TEMPORAL_VERIFICATION_MAX_CONCURRENT_ACTIVITIES
+        )
 
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            worker = Worker(
+        with (
+            ThreadPoolExecutor(max_workers=ocr_max_workers) as ocr_executor,
+            ThreadPoolExecutor(
+                max_workers=verification_max_workers
+            ) as verification_executor,
+        ):
+            ocr_worker = Worker(
                 client,
                 task_queue=settings.TEMPORAL_TASK_QUEUE,
                 workflows=[OcrProcessingWorkflow],
@@ -155,19 +165,29 @@ async def run_worker() -> None:
                     finalize_ocr_request,
                     reset_ocr_request_status,
                 ],
-                activity_executor=executor,
-                max_concurrent_activities=max_workers,
+                activity_executor=ocr_executor,
+                max_concurrent_activities=ocr_max_workers,
+            )
+            verification_worker = Worker(
+                client,
+                task_queue=settings.TEMPORAL_VERIFICATION_TASK_QUEUE,
+                workflows=[DocumentVerificationWorkflow],
+                activities=list(ALL_VERIFICATION_ACTIVITIES),
+                activity_executor=verification_executor,
+                max_concurrent_activities=verification_max_workers,
             )
             health_state["ready"] = True
             logger.info(
-                "NileOps Temporal OCR worker started (address=%s, namespace=%s, queue=%s, tls=%s, workers=%d)",
+                "NileOps Temporal workers started (address=%s, namespace=%s, ocr_queue=%s, ocr_workers=%d, verification_queue=%s, verification_workers=%d, tls=%s)",
                 settings.TEMPORAL_ADDRESS,
                 settings.TEMPORAL_NAMESPACE,
                 settings.TEMPORAL_TASK_QUEUE,
+                ocr_max_workers,
+                settings.TEMPORAL_VERIFICATION_TASK_QUEUE,
+                verification_max_workers,
                 bool(settings.TEMPORAL_TLS or (settings.TEMPORAL_API_KEY or "").strip()),
-                max_workers,
             )
-            await worker.run()
+            await asyncio.gather(ocr_worker.run(), verification_worker.run())
     finally:
         health_state["ready"] = False
         if health_server is not None:

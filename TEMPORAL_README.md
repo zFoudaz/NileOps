@@ -1,6 +1,6 @@
-# NileOps — Temporal OCR Integration Guide
+# NileOps — Temporal Workflow Integration Guide
 
-The document OCR pipeline (`POST /api/requests/{id}/process`) now runs on **Temporal** instead of FastAPI `BackgroundTasks`. All Temporal code is isolated in `backend/app/temporal/` without altering the existing `backend/app/services/` architecture.
+The document OCR pipeline (`POST /api/requests/{id}/process`) and the AI Document Verification Agent (`POST /api/requests/{id}/submit`) now run on **Temporal** instead of FastAPI `BackgroundTasks`. All Temporal code is isolated in `backend/app/temporal/` without introducing Temporal imports into `backend/app/services/`.
 
 ---
 
@@ -10,6 +10,7 @@ The document OCR pipeline (`POST /api/requests/{id}/process`) now runs on **Temp
 - **Temporal Web UI:** http://localhost:8233
 - **Temporal gRPC Address:** `localhost:7233` (host) / `temporal:7233` (Docker network)
 - **Live OCR Status Endpoint:** `GET /api/requests/{id}/ocr-status` (Swagger: http://localhost:8000/docs)
+- **Live Verification Status Endpoint (employee-only, read-only):** `GET /api/employee/requests/{id}/verification-status`
 
 ### Official Temporal Documentation
 - **Temporal Docs:** https://docs.temporal.io
@@ -34,6 +35,8 @@ The document OCR pipeline (`POST /api/requests/{id}/process`) now runs on **Temp
    TEMPORAL_NAMESPACE=default
    TEMPORAL_TASK_QUEUE=nileops-ocr
    TEMPORAL_MAX_CONCURRENT_ACTIVITIES=4
+   TEMPORAL_VERIFICATION_TASK_QUEUE=nileops-verification
+   TEMPORAL_VERIFICATION_MAX_CONCURRENT_ACTIVITIES=4
    ```
    *(These values also default in `docker-compose.yml` if omitted.)*
 
@@ -47,7 +50,7 @@ The document OCR pipeline (`POST /api/requests/{id}/process`) now runs on **Temp
    docker compose ps
    docker compose logs -f temporal-worker
    ```
-   Open http://localhost:8233 to monitor workflows on task queue `nileops-ocr`.
+   Open http://localhost:8233 to monitor workflows on task queues `nileops-ocr` and `nileops-verification`.
 
 ---
 
@@ -70,6 +73,8 @@ The document OCR pipeline (`POST /api/requests/{id}/process`) now runs on **Temp
    TEMPORAL_NAMESPACE=default
    TEMPORAL_TASK_QUEUE=nileops-ocr
    TEMPORAL_MAX_CONCURRENT_ACTIVITIES=4
+   TEMPORAL_VERIFICATION_TASK_QUEUE=nileops-verification
+   TEMPORAL_VERIFICATION_MAX_CONCURRENT_ACTIVITIES=4
    TEMPORAL_API_KEY=
    TEMPORAL_TLS=false
    ```
@@ -82,6 +87,8 @@ Set these environment variables on both the backend and worker services (TLS and
 TEMPORAL_ADDRESS=<region>.<cloud>.api.temporal.io:7233
 TEMPORAL_NAMESPACE=<namespace>.<account-id>
 TEMPORAL_TASK_QUEUE=nileops-ocr
+TEMPORAL_VERIFICATION_TASK_QUEUE=nileops-verification
+TEMPORAL_VERIFICATION_MAX_CONCURRENT_ACTIVITIES=4
 TEMPORAL_API_KEY=<your-temporal-cloud-api-key>
 TEMPORAL_TLS=true
 ```
@@ -101,30 +108,45 @@ To deploy the worker independently on container platforms that require an HTTP h
   - `reset_ocr_request_status` — compensation activity resetting `processing` back to `pending_upload` on unrecoverable workflow failure.
 - `backend/app/temporal/workflows.py`
   - `OcrProcessingWorkflow` — executes documents sequentially with separate Stage 1 and Stage 2 activities (Stage 2 retries do not re-run Stage 1) and exposes `@workflow.query` (`get_progress`).
+- `backend/app/temporal/verification_activities.py`
+  - Fine-grained activities for the AI Document Verification Agent: `fetch_pending_verifications`, `prepare_verification_document`, `run_verifier_llm_turn_activity`, the five tool activities (`verify_tool_image_forensics`, `verify_tool_dates_and_freshness`, `verify_tool_math_and_policy`, `verify_tool_customer_identity`, `verify_tool_search_policy_kb`), `save_document_verification_result`, `mark_single_document_verification_failed`, `finalize_verification_request`, and `fail_pending_verifications`.
+- `backend/app/temporal/verification_workflows.py`
+  - `DocumentVerificationWorkflow` — runs verifiable documents sequentially (`proof_of_income` before `guarantee_proof`) on task queue `nileops-verification` with per-turn VLM and per-tool activities (so mid-loop retries do not re-run earlier turns) and exposes `@workflow.query` (`get_progress`).
 - `backend/app/temporal/client.py`
-  - `init_temporal_client`, `close_temporal_client`, `start_ocr_workflow` (deterministic ID `ocr-process-{request_id}` with `WorkflowIDConflictPolicy.FAIL` or `TERMINATE_EXISTING` on stale retries), and `get_ocr_workflow_status`.
+  - `init_temporal_client`, `close_temporal_client`, `start_ocr_workflow` (deterministic ID `ocr-process-{request_id}`), `get_ocr_workflow_status`, `start_verification_workflow` (deterministic ID `verify-docs-{request_id}`), and `get_verification_workflow_status`.
 - `backend/app/temporal/worker.py`
-  - Standalone worker entrypoint (`python -m app.temporal.worker`) using `ThreadPoolExecutor` for synchronous SQLAlchemy/LangChain activities with connection retry on startup.
+  - Standalone dual-queue worker entrypoint (`python -m app.temporal.worker`) serving both `nileops-ocr` and `nileops-verification` with `ThreadPoolExecutor` pools sized by `TEMPORAL_MAX_CONCURRENT_ACTIVITIES` and `TEMPORAL_VERIFICATION_MAX_CONCURRENT_ACTIVITIES`.
 
 ### 2. Router, Lifespan, and Schemas
 - `backend/app/api/routes/documents.py`:
   - `POST /api/requests/{id}/process` calls `start_ocr_workflow` instead of `BackgroundTasks` (rolls back to `pending_upload` and returns `503` if Temporal is unavailable).
   - Added `GET /api/requests/{id}/ocr-status` returning `OcrStatusResponse` (Temporal workflow status, live active step/document from `get_progress`, and per-document statuses: `not_required`, `pending`, `queued`, `extracting_raw_text`, `parsing_fields`, `completed`, `failed`).
-- `backend/app/schemas/document.py` & `backend/app/schemas/__init__.py`: Added `DocumentOcrStatusItem` and `OcrStatusResponse`.
-- `backend/app/main.py`: Initializes/closes Temporal client in `lifespan` and removes `recover_stuck_processing_requests` from API startup so API restarts do not disrupt workflows running in `temporal-worker`.
-- `docker-compose.yml`: Added `temporal` (`temporalio/temporal:latest` with `server start-dev` and persistent `temporal_data` volume) and `temporal-worker` services.
+- `backend/app/api/routes/requests.py`:
+  - `POST /api/requests/{id}/submit` rejects duplicate submissions (`pending_review`, `approved`, `rejected`) with `409 Conflict` before mutating any rows, and starts `DocumentVerificationWorkflow` via `start_verification_workflow` (returns `409` on `WorkflowAlreadyStartedError`, rolls back status/`auto_decision`/pending rows and returns `503` on Temporal failure).
+- `backend/app/api/routes/employee.py`:
+  - Removed stale-verification mutation helpers from `GET /api/employee/requests/{id}` and `POST /api/employee/requests/{id}/verify`.
+  - Added read-only, employee-only `GET /api/employee/requests/{id}/verification-status` returning `VerificationStatusResponse` (live Temporal progress + per-document verification statuses; customers receive `403`).
+- `backend/app/schemas/document.py`, `backend/app/schemas/document_verification.py`, & `backend/app/schemas/__init__.py`: Added `DocumentOcrStatusItem`, `OcrStatusResponse`, `DocumentVerificationStatusItem`, and `VerificationStatusResponse`.
+- `backend/app/main.py`: Initializes/closes Temporal client in `lifespan` and removes both `recover_stuck_processing_requests` and `recover_stuck_verifications` from API startup so API restarts do not disrupt workflows running in `temporal-worker`.
+- `docker-compose.yml`: Added `temporal` (`temporalio/temporal:latest` with `server start-dev` and persistent `temporal_data` volume) and `temporal-worker` services (with verification LLM/embedding env vars and `TEMPORAL_VERIFICATION_*` configuration).
 
 ---
 
 ## Useful Temporal CLI / Debug Commands
 
 ```bash
-# Tail OCR worker logs
+# Tail worker logs
 docker compose logs -f temporal-worker
 
-# List OCR workflows in Temporal
+# List workflows in Temporal (both OCR and verification)
 docker compose exec temporal temporal workflow list --address localhost:7233
 
-# Describe a specific request workflow
+# Describe a specific OCR request workflow
 docker compose exec temporal temporal workflow describe --workflow-id ocr-process-<REQUEST_UUID> --address localhost:7233
+
+# Describe a specific document verification workflow
+docker compose exec temporal temporal workflow describe --workflow-id verify-docs-<REQUEST_UUID> --address localhost:7233
+
+# Query live document verification workflow progress
+docker compose exec temporal temporal workflow query --workflow-id verify-docs-<REQUEST_UUID> --name get_progress --address localhost:7233
 ```

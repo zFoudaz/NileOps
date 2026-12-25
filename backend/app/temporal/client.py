@@ -9,6 +9,7 @@ from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
 from temporalio.service import RPCError, RPCStatusCode
 
 from app.config import settings
+from app.temporal.verification_workflows import DocumentVerificationWorkflow
 from app.temporal.workflows import OcrProcessingWorkflow
 
 logger = logging.getLogger(__name__)
@@ -21,6 +22,11 @@ _connect_lock: Optional[asyncio.Lock] = None
 def ocr_workflow_id(request_id: UUID | str) -> str:
     """Return deterministic Temporal workflow ID for a request's OCR run."""
     return f"ocr-process-{request_id}"
+
+
+def verification_workflow_id(request_id: UUID | str) -> str:
+    """Return deterministic Temporal workflow ID for a request's document verification run."""
+    return f"verify-docs-{request_id}"
 
 
 async def connect_temporal_client() -> Client:
@@ -107,10 +113,34 @@ def start_ocr_workflow(request_id: UUID) -> str:
     return _run_async(_start())
 
 
-def get_ocr_workflow_status(request_id: UUID) -> Optional[Dict[str, Any]]:
+def start_verification_workflow(request_id: UUID) -> str:
+    """Start the Temporal verification workflow for a request (safe from sync FastAPI routes)."""
+    async def _start() -> str:
+        client = await _get_or_connect_client()
+        workflow_id = verification_workflow_id(request_id)
+        execution_timeout = timedelta(
+            seconds=max(settings.VERIFICATION_TIMEOUT_SECONDS * 3, 900)
+        )
+        handle = await client.start_workflow(
+            DocumentVerificationWorkflow.run,
+            str(request_id),
+            id=workflow_id,
+            task_queue=settings.TEMPORAL_VERIFICATION_TASK_QUEUE,
+            id_reuse_policy=WorkflowIDReusePolicy.ALLOW_DUPLICATE,
+            id_conflict_policy=WorkflowIDConflictPolicy.FAIL,
+            execution_timeout=execution_timeout,
+        )
+        return handle.id
+
+    return _run_async(_start())
+
+
+def _get_workflow_status(
+    workflow_id: str,
+    progress_query: Any,
+) -> Optional[Dict[str, Any]]:
     """Return live Temporal workflow description + progress query, or None if never started."""
     async def _get_status() -> Optional[Dict[str, Any]]:
-        workflow_id = ocr_workflow_id(request_id)
         try:
             client = await asyncio.wait_for(_get_or_connect_client(), timeout=3.0)
         except Exception as exc:
@@ -145,7 +175,7 @@ def get_ocr_workflow_status(request_id: UUID) -> Optional[Dict[str, Any]]:
         ):
             try:
                 progress = await handle.query(
-                    OcrProcessingWorkflow.get_progress,
+                    progress_query,
                     rpc_timeout=timedelta(seconds=1.5),
                 )
                 if isinstance(progress, dict):
@@ -156,3 +186,19 @@ def get_ocr_workflow_status(request_id: UUID) -> Optional[Dict[str, Any]]:
         return result
 
     return _run_async(_get_status())
+
+
+def get_ocr_workflow_status(request_id: UUID) -> Optional[Dict[str, Any]]:
+    """Return live Temporal workflow description + progress query, or None if never started."""
+    return _get_workflow_status(
+        ocr_workflow_id(request_id),
+        OcrProcessingWorkflow.get_progress,
+    )
+
+
+def get_verification_workflow_status(request_id: UUID) -> Optional[Dict[str, Any]]:
+    """Return live Temporal verification workflow description + progress query, or None if never started."""
+    return _get_workflow_status(
+        verification_workflow_id(request_id),
+        DocumentVerificationWorkflow.get_progress,
+    )

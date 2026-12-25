@@ -7,7 +7,6 @@ from app.api.routes import accounts, auth, chat, documents, employee, requests
 from app.config import settings
 from app.services.rag.indexer import sync_knowledge_base
 from app.services.redis_client import close_redis_client, ping_redis
-from app.services.verification.service import recover_stuck_verifications
 from app.temporal.client import close_temporal_client, init_temporal_client
 from app.utils.file_storage import ensure_storage_ready
 
@@ -22,19 +21,17 @@ async def lifespan(app: FastAPI):
     except Exception as exc:
         logger.warning("Skipped startup storage initialization: %s", exc)
 
-    # Recover any orphaned verifications left behind by a prior crash/restart
-    # (OCR durability and recovery are managed by Temporal workflows)
+    # OCR and document verification durability/recovery are managed by Temporal workflows.
     db_gen = app.dependency_overrides.get(get_db, get_db)()
     try:
         db = next(db_gen)
-        recover_stuck_verifications(db=db)
         if settings.RAG_AUTO_INDEX_ON_STARTUP and db.bind is not None and db.bind.dialect.name != "sqlite":
             try:
                 sync_knowledge_base(db=db)
             except Exception as exc:
                 logger.warning("Skipped startup RAG knowledge base sync: %s", exc)
     except Exception as exc:
-        logger.warning("Skipped startup stuck-request recovery: %s", exc)
+        logger.warning("Skipped startup RAG initialization: %s", exc)
     finally:
         db_gen.close()
 

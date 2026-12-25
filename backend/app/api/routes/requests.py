@@ -1,10 +1,13 @@
+import logging
 import uuid
 from typing import List
-from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.orm import Session
+from temporalio.exceptions import WorkflowAlreadyStartedError
 
 from app.api.deps import get_current_user, get_db, require_role
 from app.models.document import Document
+from app.models.document_verification import DocumentVerification
 from app.models.enums import RequestStatus, UserRole
 from app.models.request import Request
 from app.models.user import User
@@ -24,13 +27,15 @@ from app.services.validation.business_rules import (
     compute_customer_visible_auto_decision,
 )
 from app.services.validation.cross_validator import validate_request
-from app.services.verification.service import (
-    enqueue_request_verifications,
-    verify_request_documents,
+from app.services.verification.service import enqueue_request_verifications
+from app.temporal.client import (
+    get_verification_workflow_status,
+    start_verification_workflow,
 )
 from app.utils.file_storage import delete_request_documents
 
 router = APIRouter()
+logger = logging.getLogger(__name__)
 
 
 @router.post(
@@ -290,11 +295,13 @@ def submit_corrections(
 )
 def submit_request_for_review(
     id: uuid.UUID,
-    background_tasks: BackgroundTasks,
     current_user: User = Depends(require_role(UserRole.CUSTOMER)),
     db: Session = Depends(get_db),
 ) -> RequestResponse:
-    req = db.query(Request).filter(Request.id == id).first()
+    query = db.query(Request).filter(Request.id == id)
+    if db.bind is not None and db.bind.dialect.name == "postgresql":
+        query = query.with_for_update()
+    req = query.first()
     if not req or req.customer_id != current_user.id:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -306,6 +313,43 @@ def submit_request_for_review(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Cannot submit request while it is processing",
         )
+    if req.status == RequestStatus.PENDING_REVIEW:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Request has already been submitted for review",
+        )
+    if req.status in (RequestStatus.APPROVED, RequestStatus.REJECTED):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Request has already been finalized",
+        )
+    if req.status not in (RequestStatus.PENDING_UPLOAD, RequestStatus.PENDING_CORRECTION):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Cannot submit request in '{req.status}' status",
+        )
+
+    has_active_or_done = (
+        db.query(DocumentVerification.id)
+        .filter(
+            DocumentVerification.request_id == req.id,
+            DocumentVerification.status.in_(("running", "completed")),
+        )
+        .first()
+        is not None
+    )
+    if has_active_or_done:
+        wf_status = get_verification_workflow_status(req.id)
+        if wf_status and wf_status.get("workflow_status") == "running":
+            req.status = RequestStatus.PENDING_REVIEW
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Document verification workflow is already running for this request",
+            )
+
+    previous_status = req.status
+    previous_auto_decision = req.auto_decision
 
     req.status = RequestStatus.PENDING_REVIEW
     if req.documents:
@@ -324,7 +368,30 @@ def submit_request_for_review(
     db.refresh(req)
 
     if pending_verifications:
-        background_tasks.add_task(verify_request_documents, req.id)
+        try:
+            start_verification_workflow(req.id)
+        except WorkflowAlreadyStartedError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Document verification workflow is already running for this request",
+            ) from exc
+        except Exception as exc:
+            logger.exception(
+                "Failed to start Temporal document verification workflow for request %s: %s",
+                req.id,
+                exc,
+            )
+            req.status = previous_status
+            req.auto_decision = previous_auto_decision
+            db.query(DocumentVerification).filter(
+                DocumentVerification.request_id == req.id,
+                DocumentVerification.status == "pending",
+            ).delete(synchronize_session=False)
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Document verification workflow service is temporarily unavailable. Please try again.",
+            ) from exc
 
     return _to_customer_request_response(req)
 

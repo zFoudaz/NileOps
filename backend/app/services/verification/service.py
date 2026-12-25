@@ -1,11 +1,10 @@
 from datetime import datetime, timezone
 import logging
-from typing import Any, Optional, Set
+from typing import Any, Optional
 from uuid import UUID
 
 from sqlalchemy.orm import Session
 
-from app.config import settings
 from app.database import SessionLocal
 from app.models.document import Document
 from app.models.document_verification import DocumentVerification
@@ -16,10 +15,6 @@ from app.services.validation.business_rules import compute_auto_decision
 from app.services.verification.agent import run_document_verification_agent
 
 logger = logging.getLogger(__name__)
-_ACTIVE_VERIFICATION_IDS: Set[UUID] = set()
-
-STALE_VERIFICATION_MSG = "انتهت مهلة الفحص الذكي للمستند. يرجى مراجعة المستند يدوياً."
-INTERRUPTED_VERIFICATION_MSG = "تعذر إكمال الفحص الذكي للمستند بسبب إعادة تشغيل الخادم. يرجى مراجعة المستند يدوياً."
 
 _DOC_ORDER = {
     DocumentType.PROOF_OF_INCOME.value: 0,
@@ -55,72 +50,6 @@ def _select_verifiable_documents(req: Request) -> list[Document]:
         latest_by_type.values(),
         key=lambda d: _DOC_ORDER.get(_doc_type_val(d.document_type), 99),
     )
-
-
-def is_verification_stale(
-    dv: DocumentVerification,
-    timeout_seconds: Optional[int] = None,
-) -> bool:
-    """Return True when a pending/running verification has no active worker and exceeded its timeout."""
-    if dv.status not in ("pending", "running"):
-        return False
-    if dv.request_id in _ACTIVE_VERIFICATION_IDS:
-        return False
-    updated_at = dv.updated_at or dv.created_at
-    if updated_at is None:
-        return True
-    if updated_at.tzinfo is None:
-        updated_at = updated_at.replace(tzinfo=timezone.utc)
-    threshold = timeout_seconds if timeout_seconds is not None else settings.VERIFICATION_TIMEOUT_SECONDS
-    return (datetime.now(timezone.utc) - updated_at).total_seconds() >= threshold
-
-
-def mark_stale_verifications_failed(
-    verifications: list[DocumentVerification],
-    db: Session,
-) -> bool:
-    """Transition any stale pending/running verifications to 'failed' so approvals never deadlock."""
-    changed = False
-    now = datetime.now(timezone.utc)
-    for dv in verifications:
-        if is_verification_stale(dv):
-            dv.status = "failed"
-            dv.error_message = STALE_VERIFICATION_MSG
-            dv.updated_at = now
-            changed = True
-    if changed:
-        db.commit()
-    return changed
-
-
-def recover_stuck_verifications(db: Optional[Session] = None) -> int:
-    """Reset orphaned pending/running verifications to 'failed' on server startup."""
-    should_close = False
-    if db is None:
-        db = SessionLocal()
-        should_close = True
-
-    try:
-        stuck = (
-            db.query(DocumentVerification)
-            .filter(DocumentVerification.status.in_(("pending", "running")))
-            .all()
-        )
-        now = datetime.now(timezone.utc)
-        for dv in stuck:
-            dv.status = "failed"
-            dv.error_message = INTERRUPTED_VERIFICATION_MSG
-            dv.updated_at = now
-        if stuck:
-            db.commit()
-            logger.warning("Recovered %d stuck document verification(s) to failed", len(stuck))
-        return len(stuck)
-    except Exception:
-        db.rollback()
-        raise
-    finally:
-        if should_close:
-            db.close()
 
 
 def enqueue_request_verifications(req: Request, db: Session) -> list[DocumentVerification]:
@@ -179,7 +108,6 @@ def verify_request_documents(
         db = SessionLocal()
         should_close = True
 
-    _ACTIVE_VERIFICATION_IDS.add(request_id)
     try:
         req = db.query(Request).filter(Request.id == request_id).first()
         if not req:
@@ -278,6 +206,5 @@ def verify_request_documents(
         db.rollback()
         logger.exception("Verification worker failed for request %s: %s", request_id, exc)
     finally:
-        _ACTIVE_VERIFICATION_IDS.discard(request_id)
         if should_close:
             db.close()
