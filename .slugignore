@@ -1,0 +1,5 @@
+frontend/
+docs/
+sample_documents/
+backend/tests/
+ocr_experiments/
