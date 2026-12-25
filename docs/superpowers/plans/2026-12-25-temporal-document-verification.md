@@ -4,7 +4,7 @@
 
 **Goal:** Migrate the AI Document Verification Agent (`proof_of_income` and `guarantee_proof`) from FastAPI `BackgroundTasks` to a fine-grained Temporal workflow (`DocumentVerificationWorkflow`) running on a dedicated task queue (`nileops-verification`) inside the existing Temporal worker process, while keeping `backend/app/services/verification/` completely free of Temporal imports.
 
-**Architecture:** Refactor `backend/app/services/verification/tools.py` and `agent.py` into pure, JSON-serializable, Temporal-free step functions (`build_verification_context`, `run_verifier_llm_turn`, 5 stateless tool executors, `apply_tool_state_update`, `finalize_document_verification`) shared by both the existing in-process `run_document_verification_agent()` and a new `DocumentVerificationWorkflow` with per-turn and named per-tool activities in `backend/app/temporal/verification_activities.py` and `verification_workflows.py`. Host both `nileops-ocr` and `nileops-verification` workers concurrently in `backend/app/temporal/worker.py`, wire `POST /api/requests/{id}/submit` with rollback + `503` on Temporal failure, replace in-process stale recovery with Temporal-aware reconciliation in `routes/employee.py`, and add read-only employee-only `GET /api/employee/requests/{id}/verification-status`.
+**Architecture:** Refactor `backend/app/services/verification/tools.py` and `agent.py` into pure, JSON-serializable, Temporal-free step functions (`build_verification_context`, `run_verifier_llm_turn`, 5 stateless tool executors, `apply_tool_state_update`, `finalize_document_verification`) shared by both the existing in-process `run_document_verification_agent()` and a new `DocumentVerificationWorkflow` with per-turn and named per-tool activities in `backend/app/temporal/verification_activities.py` and `verification_workflows.py`. Host both `nileops-ocr` and `nileops-verification` workers concurrently in `backend/app/temporal/worker.py`, wire `POST /api/requests/{id}/submit` with rollback + `503` on Temporal failure, remove obsolete in-process startup/stale recovery from `main.py` and `routes/employee.py` (relying on Temporal retries and workflow compensation), and add read-only employee-only `GET /api/employee/requests/{id}/verification-status`.
 
 **Tech Stack:** Python 3.12+, FastAPI, SQLAlchemy 2.0 (PostgreSQL prod / SQLite pytest), `temporalio==1.9.*`, LangChain (`langchain-core`, `langchain-ollama`, `langchain-openai`), Pillow, pytest.
 
@@ -25,7 +25,7 @@
 2. **Hallucinated/extra kwargs in VLM tool calls:** If the VLM passes unexpected extra keys (e.g., `"currency": "EGP"`) or omits optional keys inside `tool_calls[i]["args"]`, `verify_tool_*` activities must filter to known parameters instead of failing with `TypeError`. *(Pinned in Task 3)*
 3. **Workflow resume after partial document completion:** If `proof_of_income` already committed `status="completed"` before a retry/restart, `fetch_pending_verifications` must skip re-verifying `proof_of_income` AND still return its saved `extracted_fields` as `existing_income_extracted_fields` for `guarantee_proof`. *(Pinned in Task 3)*
 4. **Unknown tool name emitted by VLM:** If the VLM calls an unknown tool name inside `DocumentVerificationWorkflow`, the workflow must append a `{"role": "tool", ..., "content": '{"error": "Unknown tool: ..."}'}` message locally and continue the loop rather than crashing. *(Pinned in Task 4)*
-5. **Commit-before-start race and Temporal outage in employee reconciliation:** Within 30 seconds of `dv.updated_at`, `get_verification_workflow_status` returning `None` (`NOT_FOUND`) must NOT mark rows `failed`; and when `workflow_status == "unknown"`, rows must NOT be marked `failed` until `max(settings.VERIFICATION_TIMEOUT_SECONDS * 3, 900)` seconds have elapsed. *(Pinned in Task 6)*
+5. **Duplicate `/submit` on already-submitted or finalized requests:** Submitting a request already in `pending_review`, `approved`, or `rejected` must return `409 Conflict` BEFORE mutating or wiping any existing `DocumentVerification` rows. *(Pinned in Task 6)*
 
 ---
 
@@ -42,7 +42,7 @@
 - **Modify:** `backend/app/schemas/document_verification.py` & `backend/app/schemas/__init__.py` — add & export `DocumentVerificationStatusItem`, `VerificationStatusResponse`.
 - **Modify:** `backend/app/main.py` — remove `recover_stuck_verifications` from `lifespan`.
 - **Modify:** `backend/app/api/routes/requests.py` — guard duplicate `/submit`, start Temporal verification workflow, rollback + `503` on failure.
-- **Modify:** `backend/app/api/routes/employee.py` — add `reconcile_stalled_verifications` and read-only `GET /api/employee/requests/{id}/verification-status`.
+- **Modify:** `backend/app/api/routes/employee.py` — remove `mark_stale_verifications_failed` calls and add read-only `GET /api/employee/requests/{id}/verification-status`.
 - **Modify:** `docker-compose.yml`, `.env.example`, `backend/.env.example`, `TEMPORAL_README.md` — wire worker env vars and document verification workflow.
 - **Create:** `backend/tests/test_verification_steps.py`, `backend/tests/test_temporal_verification.py`.
 - **Modify:** `backend/tests/test_document_verification_flow.py`.
@@ -473,7 +473,7 @@ git commit -m "feat(temporal): add verification client helpers and dual-queue wo
 
 ---
 
-### Task 6: FastAPI Routes, Schemas, Startup Cleanup, Reconciliation & Ops Docs
+### Task 6: FastAPI Routes, Schemas, Startup Cleanup & Ops Docs
 
 **Files:**
 - Modify: `backend/app/schemas/document_verification.py`
@@ -488,10 +488,9 @@ git commit -m "feat(temporal): add verification client helpers and dual-queue wo
 - Modify: `backend/tests/test_document_verification_flow.py`
 
 **Interfaces:**
-- Consumes: `start_verification_workflow`, `get_verification_workflow_status`, `verification_workflow_id` from `app.temporal.client`; `STALE_VERIFICATION_MSG`, `enqueue_request_verifications` from `app.services.verification.service`.
+- Consumes: `start_verification_workflow`, `get_verification_workflow_status`, `verification_workflow_id` from `app.temporal.client`; `enqueue_request_verifications` from `app.services.verification.service`.
 - Produces:
   - `DocumentVerificationStatusItem`, `VerificationStatusResponse` in `app.schemas.document_verification` (re-exported in `app.schemas.__init__`).
-  - `reconcile_stalled_verifications(req: Request, db: Session) -> bool` in `app.api.routes.employee`.
   - `GET /api/employee/requests/{id}/verification-status` (and trailing-slash alias, `include_in_schema=False`) returning `VerificationStatusResponse`.
 
 - [ ] **Step 1: Update & expand `backend/tests/test_document_verification_flow.py` with failing tests (including Review Focus #5)**
@@ -500,14 +499,11 @@ Update existing tests in `backend/tests/test_document_verification_flow.py` (rep
 1. `test_submit_starts_temporal_workflow_and_rolls_back_on_503`:
    - When `start_verification_workflow` raises `RuntimeError("temporal down")`, `POST /api/requests/{id}/submit` returns `503`, `req.status` is restored to `pending_correction`, `req.auto_decision` is restored, and zero `DocumentVerification` rows remain in DB.
    - When `start_verification_workflow` succeeds, returns `200`, `req.status == "pending_review"`, `DocumentVerification` rows are `pending`, and customer endpoints still hide `document_verifications` and `auto_decision`.
-2. `test_submit_rejects_duplicate_submission_with_409`:
+2. `test_submit_rejects_duplicate_submission_with_409` (Review Focus #5):
    - Submitting a request already in `pending_review`, `approved`, or `rejected` returns `409 Conflict` without modifying existing `DocumentVerification` rows.
-3. `test_reconcile_stalled_verifications_handles_running_terminated_not_found_and_unknown` (Review Focus #5):
-   - `workflow_status == "running"` -> stays `pending`, `POST /verify` returns `409`.
-   - `status is None` (`NOT_FOUND`) with `updated_at` 5 seconds ago -> stays `pending` (30s grace window protects against commit-before-start race).
-   - `status is None` (`NOT_FOUND`) with `updated_at` 45 seconds ago -> transitions to `failed`, unblocks `POST /verify`.
-   - `workflow_status == "unknown"` with `updated_at` 60 seconds ago -> stays `pending`; with `updated_at` 20 minutes ago (> ceiling) -> transitions to `failed`.
-   - `workflow_status == "terminated"` with fresh `updated_at` -> immediately transitions to `failed` and unblocks `POST /verify`.
+3. `test_employee_verify_blocks_while_pending_and_unblocks_once_failed_or_completed`:
+   - While `DocumentVerification` rows are `pending`/`running`, `GET /api/employee/requests/{id}` leaves them untouched (even if older than `VERIFICATION_TIMEOUT_SECONDS`) and `POST /verify` returns `409`.
+   - Once rows are marked `failed` (or `completed`), `POST /verify` succeeds with `200`.
 4. `test_employee_verification_status_endpoint_is_read_only_and_employee_only`:
    - Customer calling `GET /api/employee/requests/{id}/verification-status` gets `403`.
    - Employee calling on a credit card request with mocked Temporal progress gets `200` with `workflow_id`, `workflow_status`, `current_stage`, `current_iteration`, `current_step`, counts, and per-document statuses; does NOT mutate DB rows.
@@ -529,8 +525,7 @@ Expected: FAIL (new endpoint 404, old BackgroundTasks wiring, missing `409`/`503
   - Capture `previous_status = req.status` and `previous_auto_decision = req.auto_decision`; commit `PENDING_REVIEW` + validations + `enqueue_request_verifications` + `auto_decision`.
   - If `pending_verifications`: call `start_verification_workflow(req.id)`; on `WorkflowAlreadyStartedError` raise `409`; on any other `Exception`, restore `req.status = previous_status`, `req.auto_decision = previous_auto_decision`, delete `DocumentVerification` rows with `request_id == req.id, status == "pending"`, `db.commit()`, and raise `503`.
 - `backend/app/api/routes/employee.py`:
-  - Implement `reconcile_stalled_verifications(req: Request, db: Session) -> bool` using `get_verification_workflow_status`, `STALE_VERIFICATION_MSG`, and `compute_auto_decision` (exact rules from spec §3.2).
-  - Replace `mark_stale_verifications_failed` calls in `get_request_detail` and `verify_request` with `reconcile_stalled_verifications(req, db)`.
+  - Remove `mark_stale_verifications_failed` import and its calls in `get_request_detail` and `verify_request` (both stay pure DB reads/writes).
   - Add read-only `GET /api/employee/requests/{id}/verification-status` (and trailing slash alias) returning `VerificationStatusResponse`.
 - `docker-compose.yml`: add `TEMPORAL_VERIFICATION_TASK_QUEUE` to `backend` and add `TEMPORAL_VERIFICATION_TASK_QUEUE`, `TEMPORAL_VERIFICATION_MAX_CONCURRENT_ACTIVITIES`, `VERIFIER_PROVIDER`, `VERIFIER_MODEL`, `VERIFIER_BASE_URL`, `VERIFIER_API_KEY`, `VERIFIER_MAX_ITERATIONS`, `VERIFICATION_TIMEOUT_SECONDS`, `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY`, `KNOWLEDGE_BASE_DIR`, `RAG_TOP_K` to `temporal-worker`.
 - `.env.example`, `backend/.env.example`, `TEMPORAL_README.md`: document `TEMPORAL_VERIFICATION_TASK_QUEUE`, `TEMPORAL_VERIFICATION_MAX_CONCURRENT_ACTIVITIES`, `DocumentVerificationWorkflow`, and `GET /api/employee/requests/{id}/verification-status`.
@@ -544,5 +539,5 @@ Expected: ALL backend tests PASS with zero failures.
 
 ```powershell
 git add backend/app/schemas/document_verification.py backend/app/schemas/__init__.py backend/app/main.py backend/app/api/routes/requests.py backend/app/api/routes/employee.py docker-compose.yml .env.example backend/.env.example TEMPORAL_README.md backend/tests/test_document_verification_flow.py
-git commit -m "feat(temporal): wire verification workflow into submit, employee reconciliation, and ops config"
+git commit -m "feat(temporal): wire verification workflow into submit, employee status endpoint, and ops config"
 ```

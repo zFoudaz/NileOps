@@ -23,7 +23,7 @@ Moving the verification agent to Temporal addresses three needs:
 - Refactor `backend/app/services/verification/` into pure, JSON-serializable, Temporal-free step functions shared by both the existing in-process driver (`run_document_verification_agent`) and the new Temporal workflow.
 - Run OCR (`TEMPORAL_TASK_QUEUE=nileops-ocr`) and Verification (`TEMPORAL_VERIFICATION_TASK_QUEUE=nileops-verification`) as two separate task queues inside the same `backend/app/temporal/worker.py` process.
 - On `POST /api/requests/{id}/submit`, if Temporal is unreachable when starting the verification workflow, roll back request status, `auto_decision`, and pending verification rows and return `503 Service Unavailable`.
-- Remove API-startup `recover_stuck_verifications()` from `backend/app/main.py` and replace the in-process `_ACTIVE_VERIFICATION_IDS` timeout check on employee endpoints with Temporal-aware reconciliation (`reconcile_stalled_verifications`) so active workflows are never killed prematurely and terminated/failed workflows never deadlock employee approval.
+- Remove API-startup `recover_stuck_verifications()` from `backend/app/main.py` and the in-process `_ACTIVE_VERIFICATION_IDS` / `mark_stale_verifications_failed()` checks from employee endpoints, relying on Temporal retries and workflow compensation activities as the single source of truth (matching OCR commit `b364f2f`).
 - Add an employee-only read-only endpoint `GET /api/employee/requests/{id}/verification-status` backed by `@workflow.query` (`get_progress`), preserving strict customer isolation and existing `GET /api/employee/requests/{id}` polling.
 - Update `docker-compose.yml`, `.env.example`, `backend/.env.example`, and `TEMPORAL_README.md` so the Temporal worker receives all verifier VLM, embedding/RAG, and verification-queue environment variables.
 
@@ -40,7 +40,7 @@ Moving the verification agent to Temporal addresses three needs:
 - Passing base64-encoded document images through Temporal workflow state, activity inputs, or event history (would risk exceeding Temporal's 2 MB payload limit).
 - Calling non-deterministic APIs (`date.today()`, `datetime.now()`, random/UUID) inside `@workflow.run`.
 - Allowing duplicate `POST /submit` calls on `PENDING_REVIEW`, `APPROVED`, or `REJECTED` requests to wipe active or completed `DocumentVerification` rows.
-- Failing freshly-enqueued verifications during the brief window between DB commit and Temporal workflow registration, or killing live Temporal workflows on FastAPI restarts.
+- Killing live Temporal workflows on FastAPI restarts or with in-process API timeout checks.
 - Breaking request types without agent-verified documents (`youth`, `minor`, `prepaid`, `debit`, `id_renewal`, `address_update`).
 
 ## Constraints
@@ -192,19 +192,13 @@ All activities are synchronous (executed on `ThreadPoolExecutor`) and manage the
   - On any other `Exception` (Temporal unreachable): restore `req.status = previous_status`, `req.auto_decision = previous_auto_decision`, delete `DocumentVerification` rows for `req.id` with `status == "pending"`, `db.commit()`, and raise `503 Service Unavailable` (`"Document verification workflow service is temporarily unavailable. Please try again."`).
 - Requests with no `pending_verifications` never touch Temporal.
 
-#### 3.2 Startup Cleanup & Employee Reconciliation
+#### 3.2 Startup & Stale-Recovery Cleanup
 - **`backend/app/main.py`:** Remove `recover_stuck_verifications(db=db)` from `lifespan` so API restarts never interrupt live Temporal workflows.
 - **`backend/app/services/verification/service.py`:**
   - Remove obsolete in-process `_ACTIVE_VERIFICATION_IDS`, `is_verification_stale`, `mark_stale_verifications_failed`, and `recover_stuck_verifications`.
   - Keep `_select_verifiable_documents`, `enqueue_request_verifications`, and `verify_request_documents` (pure non-Temporal helper, zero Temporal imports).
 - **`backend/app/api/routes/employee.py`:**
-  - Add `reconcile_stalled_verifications(req: Request, db: Session) -> bool` *(kept in `routes/employee.py` so `services/verification/` has zero Temporal imports)* and replace `mark_stale_verifications_failed(...)` calls in `get_request_detail` and `verify_request`:
-    - No-op (`return False`) if no `DocumentVerification` on `req` has `status in ("pending", "running")`.
-    - Call `get_verification_workflow_status(req.id)`:
-      - If `workflow_status in ("failed", "timed_out", "terminated", "canceled", "completed")`: immediately transition remaining `pending`/`running` rows to `status="failed"` with `STALE_VERIFICATION_MSG`, recompute `req.auto_decision` if `PENDING_REVIEW`, commit, return `True`.
-      - If `status is None` (`NOT_FOUND` in Temporal): only mark rows `failed` if `(now - dv.updated_at) >= 30s` (a 30-second grace window eliminates the commit-before-start race on `POST /submit`).
-      - If `workflow_status == "unknown"` (Temporal unreachable): only mark rows `failed` if `(now - dv.updated_at) >= max(settings.VERIFICATION_TIMEOUT_SECONDS * 3, 900)` seconds (matches workflow `execution_timeout` so brief outages never abort live runs, while multi-hour outages never permanently deadlock approval).
-      - If `workflow_status == "running"`: do nothing (`return False`).
+  - Remove `mark_stale_verifications_failed(...)` calls from `get_request_detail` and `verify_request`; both stay pure DB queries while Temporal retries and workflow compensation activities (`mark_single_document_verification_failed` / `fail_pending_verifications`) own `DocumentVerification` status transitions.
 
 #### 3.3 Live Employee Status Endpoint *(architectural call on exact schema & semantics)*
 - **`backend/app/schemas/document_verification.py`** (and re-exported in `backend/app/schemas/__init__.py`):
@@ -238,8 +232,8 @@ All activities are synchronous (executed on `ThreadPoolExecutor`) and manage the
   - Missing image file (`FileNotFoundError`) producing a clean `completed` + `verdict="rejected"` result via `verify_tool_image_forensics`.
   - Per-document failure isolation (doc 1 fails permanently -> doc 2 still verifies) and workflow-level fatal failure compensation (`fail_pending_verifications`).
   - Live `get_progress` query state transitions.
-- Route & reconciliation tests updating `test_document_verification_flow.py`:
+- Route & flow tests updating `test_document_verification_flow.py`:
   - `POST /submit` rollback + `503` when Temporal fails; `409` on duplicate submit of `PENDING_REVIEW`/`APPROVED`/`REJECTED`.
-  - `reconcile_stalled_verifications` handling `running`, `terminated`, `NOT_FOUND` (before and after 30s grace window), and `unknown` (before and after ceiling).
+  - Employee `POST /verify` still returns `409` while verifications are `pending`/`running` and succeeds once Temporal marks them `completed` or `failed`.
   - Employee-only `GET /api/employee/requests/{id}/verification-status` (`200` for employee, `403` for customer).
   - Worker dual-queue startup test in `test_temporal_ocr.py` / `test_temporal_verification.py`.
