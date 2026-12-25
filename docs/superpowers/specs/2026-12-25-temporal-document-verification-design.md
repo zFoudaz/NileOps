@@ -13,7 +13,7 @@ NileOps's 2-stage OCR pipeline (`POST /api/requests/{id}/process`) already runs 
 Moving the verification agent to Temporal addresses three needs:
 1. **Step-level observability:** Inspect the exact JSON inputs and outputs of every VLM turn and every individual tool call (`run_image_forensics`, `verify_dates_and_freshness`, `verify_math_and_policy`, `cross_check_customer_identity`, `search_bank_policy_kb`) directly in the Temporal Web UI.
 2. **Durability & granular retries:** Survive FastAPI or worker restarts without losing verification progress, and retry a single failed VLM turn or tool call without re-executing earlier turns or already-verified documents.
-3. **Zero Temporal lock-in:** Keep `backend/app/services/verification/` completely free of `temporalio` imports so the agent remains runnable directly in-process and can switch back off Temporal at any time via a single config flag.
+3. **Zero Temporal lock-in:** Keep `backend/app/services/verification/` completely free of `temporalio` and `app.temporal` imports so the agent stays cleanly separated from Temporal orchestration and remains runnable directly in-process if we ever switch back to `BackgroundTasks`.
 
 ---
 
@@ -21,7 +21,6 @@ Moving the verification agent to Temporal addresses three needs:
 
 - Orchestrate document verification via a fine-grained `DocumentVerificationWorkflow` with dedicated Temporal activities for each VLM turn and each named verification tool (including mandatory guardrail tool executions).
 - Refactor `backend/app/services/verification/` into pure, JSON-serializable, Temporal-free step functions shared by both the existing in-process driver (`run_document_verification_agent`) and the new Temporal workflow.
-- Support instant rollback to non-Temporal execution via `VERIFICATION_USE_TEMPORAL` (default `True`) in `backend/app/config.py`.
 - Run OCR (`TEMPORAL_TASK_QUEUE=nileops-ocr`) and Verification (`TEMPORAL_VERIFICATION_TASK_QUEUE=nileops-verification`) as two separate task queues inside the same `backend/app/temporal/worker.py` process.
 - On `POST /api/requests/{id}/submit`, if Temporal is unreachable when starting the verification workflow, roll back request status, `auto_decision`, and pending verification rows and return `503 Service Unavailable`.
 - Remove API-startup `recover_stuck_verifications()` from `backend/app/main.py` and replace the in-process `_ACTIVE_VERIFICATION_IDS` timeout check on employee endpoints with Temporal-aware reconciliation (`reconcile_stalled_verifications`) so active workflows are never killed prematurely and terminated/failed workflows never deadlock employee approval.
@@ -60,7 +59,7 @@ Moving the verification agent to Temporal addresses three needs:
 | Approach | Summary | Trade-offs | Verdict |
 |---|---|---|---|
 | **Option A — Per-Document Coarse-Grained Activity** | Wrap `run_document_verification_agent()` inside one `verify_single_document` activity per document. | Keeps `services/verification/` untouched and uses fewer Temporal actions (~6–10/request), but hides individual VLM turns and tool inputs/outputs inside one opaque activity and retries the whole document loop on a late-turn error. | Not chosen |
-| **Option B — Fine-Grained Per-Turn / Per-Tool Activities over Temporal-Free Step Functions** | Refactor `agent.py`/`tools.py` into pure, JSON-serializable step functions shared by both the in-process loop and `DocumentVerificationWorkflow`. Register one activity for VLM turns and one named activity per verification tool. | Full Temporal UI visibility into every VLM turn and every tool's exact JSON input/output, granular per-step retries, and zero Temporal lock-in (instant rollback via config flag). Uses more Temporal actions (~20–40/request) and re-reads the image from S3 on each VLM turn. | **Selected** |
+| **Option B — Fine-Grained Per-Turn / Per-Tool Activities over Temporal-Free Step Functions** | Refactor `agent.py`/`tools.py` into pure, JSON-serializable step functions shared by both the in-process loop and `DocumentVerificationWorkflow`. Register one activity for VLM turns and one named activity per verification tool. | Full Temporal UI visibility into every VLM turn and every tool's exact JSON input/output, granular per-step retries, and zero Temporal lock-in (clean separation from Temporal). Uses more Temporal actions (~20–40/request) and re-reads the image from S3 on each VLM turn. | **Selected** |
 
 ### 2. Worker & Task Queue Topology
 
@@ -83,7 +82,7 @@ Moving the verification agent to Temporal addresses three needs:
 
 ### 1. Temporal-Free Step Architecture (`backend/app/services/verification/`)
 
-Zero `temporalio` imports exist in `backend/app/services/verification/`.
+Zero `temporalio` or `app.temporal` imports exist in `backend/app/services/verification/`.
 
 #### 1.1 Serializable State & Message Helpers
 - **`tools.py` (`VerificationState`):** Add `to_dict() -> dict[str, Any]` and `@classmethod from_dict(cls, data: dict[str, Any]) -> VerificationState` covering all existing fields (`tools_used`, `forensics_checks`, `dates_checks`, `math_checks`, `identity_checks`, `dates_warnings`, `math_warnings`, `identity_warnings`, `tool_extracted_fields`, `detected_subtype`, `forensics_ran`, `dates_ran`, `math_ran`, `identity_ran`, `kb_sources`).
@@ -186,30 +185,26 @@ All activities are synchronous (executed on `ThreadPoolExecutor`) and manage the
   - Only `PENDING_UPLOAD` and `PENDING_CORRECTION` proceed (preserving `test_corrections.py` which submits from `PENDING_UPLOAD`). On PostgreSQL, lock the `Request` row with `with_for_update()` to prevent concurrent double-submit races.
 - Capture `previous_status = req.status` and `previous_auto_decision = req.auto_decision`.
 - Set `req.status = RequestStatus.PENDING_REVIEW`, run `validate_request(req.id, db)` if documents exist, call `enqueue_request_verifications(req, db)`, compute `req.auto_decision`, and `db.commit()`.
+- Remove the `BackgroundTasks` parameter from `submit_request_for_review`.
 - If `pending_verifications`:
-  - **When `settings.VERIFICATION_USE_TEMPORAL` is `True`:**
-    - Call `start_verification_workflow(req.id)`.
-    - On `WorkflowAlreadyStartedError`: return `409 Conflict`.
-    - On any other `Exception` (Temporal unreachable): restore `req.status = previous_status`, `req.auto_decision = previous_auto_decision`, delete `DocumentVerification` rows for `req.id` with `status == "pending"`, `db.commit()`, and raise `503 Service Unavailable` (`"Document verification workflow service is temporarily unavailable. Please try again."`).
-  - **When `settings.VERIFICATION_USE_TEMPORAL` is `False`:**
-    - Fall back to `background_tasks.add_task(verify_request_documents, req.id)` (instant non-Temporal rollback).
+  - Call `start_verification_workflow(req.id)`.
+  - On `WorkflowAlreadyStartedError`: return `409 Conflict`.
+  - On any other `Exception` (Temporal unreachable): restore `req.status = previous_status`, `req.auto_decision = previous_auto_decision`, delete `DocumentVerification` rows for `req.id` with `status == "pending"`, `db.commit()`, and raise `503 Service Unavailable` (`"Document verification workflow service is temporarily unavailable. Please try again."`).
 - Requests with no `pending_verifications` never touch Temporal.
 
 #### 3.2 Startup Cleanup & Employee Reconciliation
 - **`backend/app/main.py`:** Remove `recover_stuck_verifications(db=db)` from `lifespan` so API restarts never interrupt live Temporal workflows.
 - **`backend/app/services/verification/service.py`:**
   - Remove obsolete in-process `_ACTIVE_VERIFICATION_IDS`, `is_verification_stale`, `mark_stale_verifications_failed`, and `recover_stuck_verifications`.
-  - Keep `_select_verifiable_documents`, `enqueue_request_verifications`, and `verify_request_documents` (the direct non-Temporal runner, used when `VERIFICATION_USE_TEMPORAL=False`).
-  - Add `reconcile_stalled_verifications(req: Request, db: Session) -> bool` *(architectural call for race & outage safety)*:
+  - Keep `_select_verifiable_documents`, `enqueue_request_verifications`, and `verify_request_documents` (pure non-Temporal helper, zero Temporal imports).
+- **`backend/app/api/routes/employee.py`:**
+  - Add `reconcile_stalled_verifications(req: Request, db: Session) -> bool` *(kept in `routes/employee.py` so `services/verification/` has zero Temporal imports)* and replace `mark_stale_verifications_failed(...)` calls in `get_request_detail` and `verify_request`:
     - No-op (`return False`) if no `DocumentVerification` on `req` has `status in ("pending", "running")`.
-    - When `settings.VERIFICATION_USE_TEMPORAL` is `False`: use simple age-based timeout (`settings.VERIFICATION_TIMEOUT_SECONDS`) on `dv.updated_at` so non-Temporal fallback still never deadlocks.
-    - When `settings.VERIFICATION_USE_TEMPORAL` is `True`: call `get_verification_workflow_status(req.id)`:
+    - Call `get_verification_workflow_status(req.id)`:
       - If `workflow_status in ("failed", "timed_out", "terminated", "canceled", "completed")`: immediately transition remaining `pending`/`running` rows to `status="failed"` with `STALE_VERIFICATION_MSG`, recompute `req.auto_decision` if `PENDING_REVIEW`, commit, return `True`.
       - If `status is None` (`NOT_FOUND` in Temporal): only mark rows `failed` if `(now - dv.updated_at) >= 30s` (a 30-second grace window eliminates the commit-before-start race on `POST /submit`).
       - If `workflow_status == "unknown"` (Temporal unreachable): only mark rows `failed` if `(now - dv.updated_at) >= max(settings.VERIFICATION_TIMEOUT_SECONDS * 3, 900)` seconds (matches workflow `execution_timeout` so brief outages never abort live runs, while multi-hour outages never permanently deadlock approval).
       - If `workflow_status == "running"`: do nothing (`return False`).
-- **`backend/app/api/routes/employee.py`:**
-  - Replace `mark_stale_verifications_failed(...)` calls in `get_request_detail` and `verify_request` with `reconcile_stalled_verifications(req, db)`.
 
 #### 3.3 Live Employee Status Endpoint *(architectural call on exact schema & semantics)*
 - **`backend/app/schemas/document_verification.py`** (and re-exported in `backend/app/schemas/__init__.py`):
@@ -224,13 +219,12 @@ All activities are synchronous (executed on `ThreadPoolExecutor`) and manage the
 ### 4. Configuration, Docker Compose & Documentation
 
 - **`backend/app/config.py`:**
-  - `VERIFICATION_USE_TEMPORAL: bool = True`
   - `TEMPORAL_VERIFICATION_TASK_QUEUE: str = "nileops-verification"`
   - `TEMPORAL_VERIFICATION_MAX_CONCURRENT_ACTIVITIES: int = 4`
 - **`docker-compose.yml`:**
-  - Add `VERIFICATION_USE_TEMPORAL` and `TEMPORAL_VERIFICATION_TASK_QUEUE` to `backend`.
+  - Add `TEMPORAL_VERIFICATION_TASK_QUEUE` to `backend`.
   - Add `TEMPORAL_VERIFICATION_TASK_QUEUE`, `TEMPORAL_VERIFICATION_MAX_CONCURRENT_ACTIVITIES`, `VERIFIER_PROVIDER`, `VERIFIER_MODEL`, `VERIFIER_BASE_URL`, `VERIFIER_API_KEY`, `VERIFIER_MAX_ITERATIONS`, `VERIFICATION_TIMEOUT_SECONDS`, `EMBEDDING_PROVIDER`, `EMBEDDING_MODEL`, `EMBEDDING_BASE_URL`, `EMBEDDING_API_KEY`, `KNOWLEDGE_BASE_DIR`, and `RAG_TOP_K` to `temporal-worker`.
-- **`.env.example`, `backend/.env.example`, `TEMPORAL_README.md`:** Document the new verification workflow, queue, toggle, and employee status endpoint.
+- **`.env.example`, `backend/.env.example`, `TEMPORAL_README.md`:** Document the new verification workflow, queue, and employee status endpoint.
 
 ---
 
@@ -246,7 +240,6 @@ All activities are synchronous (executed on `ThreadPoolExecutor`) and manage the
   - Live `get_progress` query state transitions.
 - Route & reconciliation tests updating `test_document_verification_flow.py`:
   - `POST /submit` rollback + `503` when Temporal fails; `409` on duplicate submit of `PENDING_REVIEW`/`APPROVED`/`REJECTED`.
-  - `VERIFICATION_USE_TEMPORAL=False` fallback running in-process without Temporal.
   - `reconcile_stalled_verifications` handling `running`, `terminated`, `NOT_FOUND` (before and after 30s grace window), and `unknown` (before and after ceiling).
   - Employee-only `GET /api/employee/requests/{id}/verification-status` (`200` for employee, `403` for customer).
   - Worker dual-queue startup test in `test_temporal_ocr.py` / `test_temporal_verification.py`.
