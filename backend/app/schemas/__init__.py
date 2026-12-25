@@ -12,7 +12,9 @@ from app.schemas.document import (
 )
 from app.schemas.document_verification import (
     DocumentVerificationResponse,
+    DocumentVerificationStatusItem,
     VerificationCheckItem,
+    VerificationStatusResponse,
 )
 from app.schemas.request import (
     RequestCreate,
@@ -37,7 +39,9 @@ __all__ = [
     "DocumentOcrStatusItem",
     "OcrStatusResponse",
     "DocumentVerificationResponse",
+    "DocumentVerificationStatusItem",
     "VerificationCheckItem",
+    "VerificationStatusResponse",
     "RequestCreate",
     "RequestResponse",
     "ValidationResultResponse",

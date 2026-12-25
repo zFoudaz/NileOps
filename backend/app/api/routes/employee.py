@@ -12,7 +12,11 @@ from app.models.request import Request
 from app.models.user import User
 from app.schemas.bank_account import BankAccountResponse
 from app.schemas.document import DocumentResponse
-from app.schemas.document_verification import DocumentVerificationResponse
+from app.schemas.document_verification import (
+    DocumentVerificationResponse,
+    DocumentVerificationStatusItem,
+    VerificationStatusResponse,
+)
 from app.schemas.request import EmployeeRequestResponse, ReviewLockResponse, VerifyRequest
 from app.schemas.user import UserResponse
 from app.schemas.validation_result import ValidationResultResponse
@@ -28,9 +32,33 @@ from app.services.locks import (
 from app.services.redis_client import get_redis_client
 from app.services.request_types import get_handler
 from app.services.validation.helpers import get_doc_data, normalize_digits
-from app.services.verification.service import mark_stale_verifications_failed
+from app.temporal.client import (
+    get_verification_workflow_status,
+    verification_workflow_id,
+)
 
 router = APIRouter(dependencies=[Depends(require_role(UserRole.EMPLOYEE))])
+
+_DOC_VERIFICATION_ORDER = {
+    DocumentType.PROOF_OF_INCOME.value: 0,
+    DocumentType.GUARANTEE_PROOF.value: 1,
+}
+
+
+def _sorted_document_verifications(req: Request):
+    return sorted(
+        list(req.document_verifications or []),
+        key=lambda item: _DOC_VERIFICATION_ORDER.get(
+            (
+                item.document.document_type.value.lower()
+                if item.document and hasattr(item.document.document_type, "value")
+                else str(item.document.document_type).lower()
+            )
+            if item.document
+            else "",
+            99,
+        ),
+    )
 
 
 def _format_already_verified_detail(req: Request) -> str:
@@ -88,24 +116,8 @@ def _to_employee_response(
         for vr in req.validation_results
     ]
 
-    doc_type_order = {
-        DocumentType.PROOF_OF_INCOME.value: 0,
-        DocumentType.GUARANTEE_PROOF.value: 1,
-    }
     doc_verifications = []
-    for dv in sorted(
-        list(req.document_verifications or []),
-        key=lambda item: doc_type_order.get(
-            (
-                item.document.document_type.value.lower()
-                if item.document and hasattr(item.document.document_type, "value")
-                else str(item.document.document_type).lower()
-            )
-            if item.document
-            else "",
-            99,
-        ),
-    ):
+    for dv in _sorted_document_verifications(req):
         if dv.document is None:
             continue
         doc_verifications.append(
@@ -269,9 +281,93 @@ def get_request_detail(
             detail="Request not found",
         )
 
-    mark_stale_verifications_failed(list(req.document_verifications or []), db)
     lock = get_review_lock(redis_client, req.id)
     return _to_employee_response(req, review_lock=lock, current_user_id=current_user.id)
+
+
+@router.get(
+    "/requests/{id}/verification-status",
+    response_model=VerificationStatusResponse,
+    summary="Get AI document verification workflow status for a request",
+)
+@router.get(
+    "/requests/{id}/verification-status/",
+    response_model=VerificationStatusResponse,
+    summary="Get AI document verification workflow status for a request",
+    include_in_schema=False,
+)
+def get_request_verification_status(
+    id: uuid.UUID,
+    current_user: User = Depends(require_role(UserRole.EMPLOYEE)),
+    db: Session = Depends(get_db),
+) -> VerificationStatusResponse:
+    req = db.query(Request).filter(Request.id == id).first()
+    if not req:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Request not found",
+        )
+
+    temporal_info = get_verification_workflow_status(req.id)
+
+    workflow_id = (temporal_info or {}).get("workflow_id") or verification_workflow_id(req.id)
+    workflow_status = (temporal_info or {}).get("workflow_status") or "not_started"
+    current_stage = (temporal_info or {}).get("stage")
+    current_doc_id_raw = (temporal_info or {}).get("current_document_id")
+    current_doc_type_raw = (temporal_info or {}).get("current_document_type")
+    current_iteration = (temporal_info or {}).get("current_iteration")
+    current_step = (temporal_info or {}).get("current_step")
+
+    current_document_id: Optional[uuid.UUID] = None
+    if current_doc_id_raw:
+        try:
+            current_document_id = uuid.UUID(str(current_doc_id_raw))
+        except (ValueError, TypeError):
+            current_document_id = None
+
+    current_document_type: Optional[DocumentType] = None
+    if current_doc_type_raw:
+        try:
+            current_document_type = DocumentType(str(current_doc_type_raw).strip().lower())
+        except ValueError:
+            current_document_type = None
+
+    doc_items: List[DocumentVerificationStatusItem] = []
+    for dv in _sorted_document_verifications(req):
+        if dv.document is None:
+            continue
+        doc_items.append(
+            DocumentVerificationStatusItem(
+                document_id=dv.document_id,
+                document_type=dv.document.document_type,
+                status=dv.status,
+                verdict=dv.verdict,
+                detected_subtype=dv.detected_subtype,
+                error_message=dv.error_message,
+            )
+        )
+
+    completed_count = sum(1 for item in doc_items if item.status == "completed")
+    pending_count = sum(1 for item in doc_items if item.status in ("pending", "running"))
+
+    return VerificationStatusResponse(
+        request_id=req.id,
+        request_status=req.status,
+        workflow_id=workflow_id,
+        run_id=(temporal_info or {}).get("run_id"),
+        workflow_status=workflow_status,
+        current_stage=current_stage,
+        current_document_id=current_document_id,
+        current_document_type=current_document_type,
+        current_iteration=current_iteration,
+        current_step=current_step,
+        total_documents=len(doc_items),
+        completed_documents=completed_count,
+        pending_documents=pending_count,
+        started_at=(temporal_info or {}).get("started_at"),
+        closed_at=(temporal_info or {}).get("closed_at"),
+        documents=doc_items,
+    )
 
 
 @router.post(
@@ -422,7 +518,6 @@ def verify_request(
                 detail=_format_already_verified_detail(req),
             )
 
-        mark_stale_verifications_failed(list(req.document_verifications or []), db)
         if any(dv.status in ("pending", "running") for dv in (req.document_verifications or [])):
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,

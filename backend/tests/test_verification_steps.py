@@ -564,3 +564,20 @@ def test_verification_package_has_zero_temporal_imports():
         text = py_file.read_text(encoding="utf-8")
         assert "temporalio" not in text, f"Found temporalio import in {py_file.name}"
         assert "app.temporal" not in text, f"Found app.temporal import in {py_file.name}"
+
+
+def test_verification_service_removed_obsolete_stale_helpers():
+    import app.services.verification as verification_pkg
+    from app.services.verification import service as verification_service
+
+    removed_names = (
+        "_ACTIVE_VERIFICATION_IDS",
+        "STALE_VERIFICATION_MSG",
+        "INTERRUPTED_VERIFICATION_MSG",
+        "is_verification_stale",
+        "recover_stuck_verifications",
+        "mark_stale_verifications_failed",
+    )
+    for name in removed_names:
+        assert not hasattr(verification_service, name), f"{name} should be removed from service.py"
+        assert not hasattr(verification_pkg, name), f"{name} should be removed from verification/__init__.py"
