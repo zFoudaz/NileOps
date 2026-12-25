@@ -1,10 +1,17 @@
+import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
+import io
 import json
 from unittest.mock import patch
 import uuid
 
+from PIL import Image, ImageDraw
 import pytest
+from temporalio.client import WorkflowFailureError
 from temporalio.exceptions import ApplicationError
+from temporalio.testing import WorkflowEnvironment
+from temporalio.worker import Worker
 
 from app.models.document import Document
 from app.models.document_verification import DocumentVerification
@@ -429,3 +436,677 @@ def test_save_finalize_and_fail_pending_activities(db_session):
     assert dv_single_fail.status == "failed"
     assert dv_single_fail.verdict is None
     assert dv_single_fail.error_message == "تعذر إكمال الفحص الذكي للمستند: boom"
+
+
+# ---------------------------------------------------------------------------
+# Temporal Workflow Integration Tests
+# ---------------------------------------------------------------------------
+
+
+def _make_test_image_bytes(software_exif: str | None = None) -> bytes:
+    """Create a 400x400 high-contrast JPEG that passes sharpness and resolution checks."""
+    img = Image.new("RGB", (400, 400), color="white")
+    draw = ImageDraw.Draw(img)
+    for offset in range(20, 380, 40):
+        draw.rectangle([offset, 30, offset + 20, 370], fill="black")
+    buf = io.BytesIO()
+    if software_exif:
+        exif = img.getexif()
+        exif[305] = software_exif
+        img.save(buf, format="JPEG", exif=exif.tobytes())
+    else:
+        img.save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+def _save_s3_image(fake_s3_storage, file_path: str, software_exif: str | None = None) -> None:
+    folder, filename = file_path.rsplit("/", 1)
+    fake_s3_storage.save_bytes(
+        request_id=folder,
+        filename=filename,
+        content=_make_test_image_bytes(software_exif=software_exif),
+        content_type="image/jpeg",
+    )
+
+
+def _clean_income_tool_calls(today_iso: str) -> list[dict]:
+    return [
+        {"id": "inc-f", "name": "run_image_forensics", "args": {}},
+        {
+            "id": "inc-d",
+            "name": "verify_dates_and_freshness",
+            "args": {
+                "document_subtype": "hr_salary_letter",
+                "issue_date": today_iso,
+                "hire_date": "2020-01-01",
+            },
+        },
+        {
+            "id": "inc-m",
+            "name": "verify_math_and_policy",
+            "args": {
+                "document_subtype": "hr_salary_letter",
+                "basic_salary": 15000,
+                "allowances": 5000,
+                "gross_salary": 20000,
+                "deductions": 2000,
+                "net_salary": 18000,
+                "written_net_amount_numeric": 18000,
+            },
+        },
+        {
+            "id": "inc-i",
+            "name": "cross_check_customer_identity",
+            "args": {
+                "holder_name": "أحمد محمد علي",
+                "national_id": "29001011234567",
+                "job_title": "مهندس برمجيات",
+                "employer_name": "شركة النيل",
+                "document_subtype": "hr_salary_letter",
+            },
+        },
+    ]
+
+
+def _clean_guarantee_tool_calls(today_iso: str, maturity_iso: str) -> list[dict]:
+    return [
+        {"id": "gua-f", "name": "run_image_forensics", "args": {}},
+        {
+            "id": "gua-d",
+            "name": "verify_dates_and_freshness",
+            "args": {
+                "document_subtype": "cd_pledge",
+                "issue_date": today_iso,
+                "maturity_date": maturity_iso,
+            },
+        },
+        {
+            "id": "gua-m",
+            "name": "verify_math_and_policy",
+            "args": {
+                "document_subtype": "cd_pledge",
+                "guarantee_amount": 50000,
+            },
+        },
+        {
+            "id": "gua-i",
+            "name": "cross_check_customer_identity",
+            "args": {
+                "holder_name": "أحمد محمد علي",
+                "national_id": "29001011234567",
+                "employer_name": "شركة النيل",
+                "document_subtype": "cd_pledge",
+            },
+        },
+    ]
+
+
+def _clean_visual_assessment(subtype: str) -> dict:
+    return {
+        "detected_subtype": subtype,
+        "is_expected_document_type": True,
+        "is_legible": True,
+        "tampering_suspected": False,
+        "is_complete_frame": True,
+        "has_letterhead": True,
+        "has_official_stamp": True,
+        "has_signature": True,
+        "has_required_undertaking_clause": True,
+    }
+
+
+def _run_verification_workflow(request_id: str, task_queue: str, activities=None):
+    from app.temporal.verification_workflows import DocumentVerificationWorkflow
+
+    async def _run():
+        async with await WorkflowEnvironment.start_time_skipping() as env:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                async with Worker(
+                    env.client,
+                    task_queue=task_queue,
+                    workflows=[DocumentVerificationWorkflow],
+                    activities=activities or ALL_VERIFICATION_ACTIVITIES,
+                    activity_executor=executor,
+                ):
+                    handle = await env.client.start_workflow(
+                        DocumentVerificationWorkflow.run,
+                        request_id,
+                        id=f"test-verify-{request_id}-{uuid.uuid4().hex[:6]}",
+                        task_queue=task_queue,
+                    )
+                    result = await handle.result()
+                    progress = await handle.query(DocumentVerificationWorkflow.get_progress)
+                    return result, progress
+
+    return asyncio.run(_run())
+
+
+def test_verification_workflow_dual_document_happy_path(db_session, fake_s3_storage):
+    req, doc_income, doc_guarantee = _seed_credit_card_request(db_session)
+    db_session.add(
+        ValidationResult(
+            request_id=req.id,
+            rule_name="id_expiry",
+            passed=True,
+            details={"message": "البطاقة سارية"},
+        )
+    )
+    db_session.commit()
+
+    _save_s3_image(fake_s3_storage, doc_income.file_path)
+    _save_s3_image(fake_s3_storage, doc_guarantee.file_path)
+
+    today = datetime.now(timezone.utc).date()
+    today_iso = today.isoformat()
+    maturity_iso = (today + timedelta(days=180)).isoformat()
+
+    prepare_calls: list[tuple[str, object]] = []
+    from app.services.verification.agent import build_verification_context as real_build_ctx
+
+    def spy_build_ctx(db, request, document, income_extracted_fields=None, today_iso=None):
+        prepare_calls.append((document.document_type.value, income_extracted_fields))
+        return real_build_ctx(
+            db=db,
+            request=request,
+            document=document,
+            income_extracted_fields=income_extracted_fields,
+            today_iso=today_iso,
+        )
+
+    turns: dict[str, int] = {}
+
+    def fake_llm_turn(file_path, mime_type, messages, bind_tools=True):
+        assert "data:image" not in json.dumps(messages, ensure_ascii=False)
+        turns[file_path] = turns.get(file_path, 0) + 1
+        turn_num = turns[file_path]
+        if file_path == doc_income.file_path:
+            if turn_num == 1:
+                return {
+                    "file_missing": False,
+                    "content": "",
+                    "tool_calls": _clean_income_tool_calls(today_iso),
+                }
+            return {
+                "file_missing": False,
+                "content": json.dumps(
+                    {
+                        "verdict": "accepted",
+                        "summary_ar": "مستند دخل سليم ومطابق.",
+                        "visual_assessment": _clean_visual_assessment("hr_salary_letter"),
+                        "extracted_fields": {
+                            "holder_name": "أحمد محمد علي",
+                            "employer_name": "شركة النيل",
+                        },
+                    },
+                    ensure_ascii=False,
+                ),
+                "tool_calls": [],
+            }
+        if turn_num == 1:
+            return {
+                "file_missing": False,
+                "content": "",
+                "tool_calls": _clean_guarantee_tool_calls(today_iso, maturity_iso),
+            }
+        return {
+            "file_missing": False,
+            "content": json.dumps(
+                {
+                    "verdict": "accepted",
+                    "summary_ar": "إثبات ضمان سليم ومطابق.",
+                    "visual_assessment": _clean_visual_assessment("cd_pledge"),
+                    "extracted_fields": {"guarantee_amount": 50000},
+                },
+                ensure_ascii=False,
+            ),
+            "tool_calls": [],
+        }
+
+    with patch("app.temporal.verification_activities.SessionLocal", TestingSessionLocal), \
+         patch("app.temporal.verification_activities.build_verification_context", side_effect=spy_build_ctx), \
+         patch("app.temporal.verification_activities.run_verifier_llm_turn", side_effect=fake_llm_turn):
+        result, progress = _run_verification_workflow(str(req.id), "test-verify-happy")
+
+    assert len(prepare_calls) == 2
+    assert prepare_calls[0][0] == DocumentType.PROOF_OF_INCOME.value
+    assert prepare_calls[0][1] is None
+    assert prepare_calls[1][0] == DocumentType.GUARANTEE_PROOF.value
+    assert isinstance(prepare_calls[1][1], dict)
+    assert prepare_calls[1][1]["employer_name"] == "شركة النيل"
+
+    assert result == {
+        "request_id": str(req.id),
+        "auto_decision": AutoDecision.AUTO_APPROVED.value,
+        "processed_documents": 2,
+        "failed_documents": {},
+    }
+    assert progress == {
+        "stage": "completed",
+        "total_documents": 2,
+        "completed_documents": 2,
+        "current_document_id": None,
+        "current_document_type": None,
+        "current_iteration": 0,
+        "current_step": None,
+        "failed_documents": {},
+    }
+
+    db_session.expire_all()
+    dv_income = db_session.query(DocumentVerification).filter_by(document_id=doc_income.id).first()
+    dv_guarantee = db_session.query(DocumentVerification).filter_by(document_id=doc_guarantee.id).first()
+    refreshed_req = db_session.query(Request).filter_by(id=req.id).first()
+    assert dv_income.status == "completed"
+    assert dv_income.verdict == "accepted"
+    assert dv_guarantee.status == "completed"
+    assert dv_guarantee.verdict == "accepted"
+    assert refreshed_req.auto_decision == AutoDecision.AUTO_APPROVED
+
+
+def test_verification_workflow_mid_loop_retry_does_not_rerun_earlier_turns(
+    db_session,
+    fake_s3_storage,
+):
+    req, doc_income, doc_guarantee = _seed_credit_card_request(db_session)
+    # Mark guarantee completed so only proof_of_income executes the retry scenario.
+    db_session.add(
+        DocumentVerification(
+            document_id=doc_guarantee.id,
+            request_id=req.id,
+            status="completed",
+            verdict="accepted",
+        )
+    )
+    db_session.commit()
+    _save_s3_image(fake_s3_storage, doc_income.file_path)
+
+    today_iso = datetime.now(timezone.utc).date().isoformat()
+    counts = {
+        "turn1": 0,
+        "turn2": 0,
+        "forensics": 0,
+        "dates": 0,
+        "math": 0,
+        "identity": 0,
+    }
+
+    from app.services.verification.tools import (
+        execute_dates_tool as real_dates,
+        execute_forensics_tool as real_forensics,
+        execute_identity_tool as real_identity,
+        execute_math_tool as real_math,
+    )
+
+    def count_forensics(*args, **kwargs):
+        counts["forensics"] += 1
+        return real_forensics(*args, **kwargs)
+
+    def count_dates(*args, **kwargs):
+        counts["dates"] += 1
+        return real_dates(*args, **kwargs)
+
+    def count_math(*args, **kwargs):
+        counts["math"] += 1
+        return real_math(*args, **kwargs)
+
+    def count_identity(*args, **kwargs):
+        counts["identity"] += 1
+        return real_identity(*args, **kwargs)
+
+    def flaky_llm_turn(file_path, mime_type, messages, bind_tools=True):
+        has_tool_results = any(m.get("role") == "tool" for m in messages)
+        if not has_tool_results:
+            counts["turn1"] += 1
+            return {
+                "file_missing": False,
+                "content": "",
+                "tool_calls": _clean_income_tool_calls(today_iso),
+            }
+        counts["turn2"] += 1
+        if counts["turn2"] == 1:
+            raise ConnectionError("Temporary VLM drop")
+        return {
+            "file_missing": False,
+            "content": json.dumps(
+                {
+                    "verdict": "accepted",
+                    "summary_ar": "مستند دخل سليم.",
+                    "visual_assessment": _clean_visual_assessment("hr_salary_letter"),
+                    "extracted_fields": {"holder_name": "أحمد محمد علي"},
+                },
+                ensure_ascii=False,
+            ),
+            "tool_calls": [],
+        }
+
+    with patch("app.temporal.verification_activities.SessionLocal", TestingSessionLocal), \
+         patch("app.temporal.verification_activities.run_verifier_llm_turn", side_effect=flaky_llm_turn), \
+         patch("app.temporal.verification_activities.execute_forensics_tool", side_effect=count_forensics), \
+         patch("app.temporal.verification_activities.execute_dates_tool", side_effect=count_dates), \
+         patch("app.temporal.verification_activities.execute_math_tool", side_effect=count_math), \
+         patch("app.temporal.verification_activities.execute_identity_tool", side_effect=count_identity):
+        result, progress = _run_verification_workflow(str(req.id), "test-verify-mid-retry")
+
+    assert counts == {
+        "turn1": 1,
+        "turn2": 2,
+        "forensics": 1,
+        "dates": 1,
+        "math": 1,
+        "identity": 1,
+    }
+    assert result["processed_documents"] == 1
+    assert progress["stage"] == "completed"
+
+
+def test_verification_workflow_guardrail_runs_skipped_tools_as_activities(
+    db_session,
+    fake_s3_storage,
+):
+    req, doc_income, doc_guarantee = _seed_credit_card_request(db_session)
+    db_session.add(
+        DocumentVerification(
+            document_id=doc_guarantee.id,
+            request_id=req.id,
+            status="completed",
+            verdict="accepted",
+        )
+    )
+    db_session.commit()
+    _save_s3_image(fake_s3_storage, doc_income.file_path, software_exif="Adobe Photoshop 2024")
+
+    today_iso = datetime.now(timezone.utc).date().isoformat()
+    tool_calls_ran = {"forensics": 0, "dates": 0, "math": 0, "identity": 0}
+
+    from app.services.verification.tools import (
+        execute_dates_tool as real_dates,
+        execute_forensics_tool as real_forensics,
+        execute_identity_tool as real_identity,
+        execute_math_tool as real_math,
+    )
+
+    def track_forensics(*args, **kwargs):
+        tool_calls_ran["forensics"] += 1
+        return real_forensics(*args, **kwargs)
+
+    def track_dates(*args, **kwargs):
+        tool_calls_ran["dates"] += 1
+        return real_dates(*args, **kwargs)
+
+    def track_math(*args, **kwargs):
+        tool_calls_ran["math"] += 1
+        return real_math(*args, **kwargs)
+
+    def track_identity(*args, **kwargs):
+        tool_calls_ran["identity"] += 1
+        return real_identity(*args, **kwargs)
+
+    def skipping_llm_turn(file_path, mime_type, messages, bind_tools=True):
+        return {
+            "file_missing": False,
+            "content": json.dumps(
+                {
+                    "verdict": "accepted",
+                    "summary_ar": "مستند سليم.",
+                    "visual_assessment": _clean_visual_assessment("hr_salary_letter"),
+                    "extracted_fields": {
+                        "holder_name": "أحمد محمد علي",
+                        "issue_date": today_iso,
+                        "net_salary": 18000,
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            "tool_calls": [],
+        }
+
+    with patch("app.temporal.verification_activities.SessionLocal", TestingSessionLocal), \
+         patch("app.temporal.verification_activities.run_verifier_llm_turn", side_effect=skipping_llm_turn), \
+         patch("app.temporal.verification_activities.execute_forensics_tool", side_effect=track_forensics), \
+         patch("app.temporal.verification_activities.execute_dates_tool", side_effect=track_dates), \
+         patch("app.temporal.verification_activities.execute_math_tool", side_effect=track_math), \
+         patch("app.temporal.verification_activities.execute_identity_tool", side_effect=track_identity):
+        result, _ = _run_verification_workflow(str(req.id), "test-verify-guardrail")
+
+    assert tool_calls_ran == {"forensics": 1, "dates": 1, "math": 1, "identity": 1}
+    assert result["processed_documents"] == 1
+
+    db_session.expire_all()
+    dv = db_session.query(DocumentVerification).filter_by(document_id=doc_income.id).first()
+    assert dv.status == "completed"
+    assert dv.verdict == "rejected"
+    tamper_checks = [c for c in dv.checks if c.get("name") == "metadata_tampering"]
+    assert len(tamper_checks) == 1
+    assert tamper_checks[0]["status"] == "fail"
+
+
+def test_verification_workflow_missing_file_rejects_cleanly(db_session):
+    req, doc_income, doc_guarantee = _seed_credit_card_request(db_session)
+    db_session.add(
+        DocumentVerification(
+            document_id=doc_guarantee.id,
+            request_id=req.id,
+            status="completed",
+            verdict="accepted",
+        )
+    )
+    db_session.commit()
+
+    forensics_calls = {"count": 0}
+    from app.services.verification.tools import execute_forensics_tool as real_forensics
+
+    def track_forensics(*args, **kwargs):
+        forensics_calls["count"] += 1
+        return real_forensics(*args, **kwargs)
+
+    def missing_file_turn(file_path, mime_type, messages, bind_tools=True):
+        return {"file_missing": True, "content": "", "tool_calls": []}
+
+    with patch("app.temporal.verification_activities.SessionLocal", TestingSessionLocal), \
+         patch("app.temporal.verification_activities.run_verifier_llm_turn", side_effect=missing_file_turn), \
+         patch("app.temporal.verification_activities.execute_forensics_tool", side_effect=track_forensics):
+        result, progress = _run_verification_workflow(str(req.id), "test-verify-missing-file")
+
+    assert forensics_calls["count"] == 1
+    assert result["processed_documents"] == 1
+    assert progress["stage"] == "completed"
+
+    db_session.expire_all()
+    dv = db_session.query(DocumentVerification).filter_by(document_id=doc_income.id).first()
+    assert dv.status == "completed"
+    assert dv.verdict == "rejected"
+
+
+def test_verification_workflow_unknown_tool_call_continues_loop(db_session, fake_s3_storage):
+    req, doc_income, doc_guarantee = _seed_credit_card_request(db_session)
+    db_session.add(
+        DocumentVerification(
+            document_id=doc_guarantee.id,
+            request_id=req.id,
+            status="completed",
+            verdict="accepted",
+        )
+    )
+    db_session.commit()
+    _save_s3_image(fake_s3_storage, doc_income.file_path)
+
+    today_iso = datetime.now(timezone.utc).date().isoformat()
+    seen_tool_messages: list[dict] = []
+    turn_count = {"n": 0}
+
+    def unknown_tool_llm_turn(file_path, mime_type, messages, bind_tools=True):
+        turn_count["n"] += 1
+        if turn_count["n"] == 1:
+            return {
+                "file_missing": False,
+                "content": "",
+                "tool_calls": [{"id": "x1", "name": "nonexistent_tool", "args": {}}],
+            }
+        seen_tool_messages.extend(m for m in messages if m.get("role") == "tool")
+        return {
+            "file_missing": False,
+            "content": json.dumps(
+                {
+                    "verdict": "accepted",
+                    "summary_ar": "مستند دخل سليم.",
+                    "visual_assessment": _clean_visual_assessment("hr_salary_letter"),
+                    "extracted_fields": {
+                        "holder_name": "أحمد محمد علي",
+                        "issue_date": today_iso,
+                        "net_salary": 18000,
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            "tool_calls": [],
+        }
+
+    with patch("app.temporal.verification_activities.SessionLocal", TestingSessionLocal), \
+         patch("app.temporal.verification_activities.run_verifier_llm_turn", side_effect=unknown_tool_llm_turn):
+        result, progress = _run_verification_workflow(str(req.id), "test-verify-unknown-tool")
+
+    assert turn_count["n"] == 2
+    assert len(seen_tool_messages) == 1
+    assert seen_tool_messages[0]["tool_call_id"] == "x1"
+    assert seen_tool_messages[0]["name"] == "nonexistent_tool"
+    assert json.loads(seen_tool_messages[0]["content"]) == {
+        "error": "Unknown tool: nonexistent_tool"
+    }
+    assert result["processed_documents"] == 1
+    assert result["failed_documents"] == {}
+    assert progress["stage"] == "completed"
+
+
+def test_verification_workflow_doc1_permanent_failure_still_verifies_doc2(
+    db_session,
+    fake_s3_storage,
+):
+    req, doc_income, doc_guarantee = _seed_credit_card_request(db_session)
+    _save_s3_image(fake_s3_storage, doc_income.file_path)
+    _save_s3_image(fake_s3_storage, doc_guarantee.file_path)
+
+    today = datetime.now(timezone.utc).date()
+    today_iso = today.isoformat()
+    maturity_iso = (today + timedelta(days=180)).isoformat()
+    guarantee_turns = {"n": 0}
+
+    def failing_doc1_llm_turn(file_path, mime_type, messages, bind_tools=True):
+        if file_path == doc_income.file_path:
+            raise ApplicationError("Permanent VLM error for income", non_retryable=True)
+        guarantee_turns["n"] += 1
+        if guarantee_turns["n"] == 1:
+            return {
+                "file_missing": False,
+                "content": "",
+                "tool_calls": _clean_guarantee_tool_calls(today_iso, maturity_iso),
+            }
+        return {
+            "file_missing": False,
+            "content": json.dumps(
+                {
+                    "verdict": "accepted",
+                    "summary_ar": "إثبات ضمان سليم.",
+                    "visual_assessment": _clean_visual_assessment("cd_pledge"),
+                    "extracted_fields": {"guarantee_amount": 50000},
+                },
+                ensure_ascii=False,
+            ),
+            "tool_calls": [],
+        }
+
+    with patch("app.temporal.verification_activities.SessionLocal", TestingSessionLocal), \
+         patch("app.temporal.verification_activities.run_verifier_llm_turn", side_effect=failing_doc1_llm_turn), \
+         patch(
+             "app.temporal.verification_activities.compute_auto_decision",
+             return_value=None,
+         ) as mock_finalize:
+        result, progress = _run_verification_workflow(str(req.id), "test-verify-doc1-fail")
+
+    assert result["processed_documents"] == 1
+    assert str(doc_income.id) in result["failed_documents"]
+    assert "Permanent VLM error for income" in result["failed_documents"][str(doc_income.id)]
+    assert progress["stage"] == "completed"
+    assert progress["completed_documents"] == 1
+    assert str(doc_income.id) in progress["failed_documents"]
+    assert mock_finalize.call_count == 1
+
+    db_session.expire_all()
+    dv_income = db_session.query(DocumentVerification).filter_by(document_id=doc_income.id).first()
+    dv_guarantee = db_session.query(DocumentVerification).filter_by(document_id=doc_guarantee.id).first()
+    assert dv_income.status == "failed"
+    assert dv_income.verdict is None
+    assert "Permanent VLM error for income" in dv_income.error_message
+    assert dv_guarantee.status == "completed"
+    assert dv_guarantee.verdict == "accepted"
+
+
+def test_verification_workflow_fatal_error_runs_compensation(db_session, fake_s3_storage):
+    req, doc_income, doc_guarantee = _seed_credit_card_request(db_session)
+    # Add an older pending verification row that the workflow skips (latest doc wins),
+    # verifying fail_pending_verifications actually executes and only fails pending/running rows.
+    doc_income_old = Document(
+        request_id=req.id,
+        document_type=DocumentType.PROOF_OF_INCOME,
+        file_path="requests/income_old.jpg",
+        ocr_required=False,
+        ocr_completed=False,
+        created_at=datetime.now(timezone.utc) - timedelta(minutes=10),
+    )
+    db_session.add(doc_income_old)
+    db_session.flush()
+    db_session.add(
+        DocumentVerification(
+            document_id=doc_income_old.id,
+            request_id=req.id,
+            status="pending",
+        )
+    )
+    db_session.commit()
+    _save_s3_image(fake_s3_storage, doc_income.file_path)
+    _save_s3_image(fake_s3_storage, doc_guarantee.file_path)
+
+    today_iso = datetime.now(timezone.utc).date().isoformat()
+    compute_calls = {"count": 0}
+
+    def fail_finalize_once(*args, **kwargs):
+        compute_calls["count"] += 1
+        if compute_calls["count"] == 1:
+            raise ApplicationError("Fatal finalize DB outage", non_retryable=True)
+        return None
+
+    def simple_llm_turn(file_path, mime_type, messages, bind_tools=True):
+        subtype = "hr_salary_letter" if file_path == doc_income.file_path else "cd_pledge"
+        return {
+            "file_missing": False,
+            "content": json.dumps(
+                {
+                    "verdict": "accepted",
+                    "summary_ar": "مستند سليم.",
+                    "visual_assessment": _clean_visual_assessment(subtype),
+                    "extracted_fields": {
+                        "holder_name": "أحمد محمد علي",
+                        "issue_date": today_iso,
+                        "net_salary": 18000,
+                        "guarantee_amount": 50000,
+                    },
+                },
+                ensure_ascii=False,
+            ),
+            "tool_calls": [],
+        }
+
+    with patch("app.temporal.verification_activities.SessionLocal", TestingSessionLocal), \
+         patch("app.temporal.verification_activities.run_verifier_llm_turn", side_effect=simple_llm_turn), \
+         patch("app.temporal.verification_activities.compute_auto_decision", side_effect=fail_finalize_once):
+        with pytest.raises(WorkflowFailureError):
+            _run_verification_workflow(str(req.id), "test-verify-fatal")
+
+    assert compute_calls["count"] == 2
+    db_session.expire_all()
+    dv_income = db_session.query(DocumentVerification).filter_by(document_id=doc_income.id).first()
+    dv_guarantee = db_session.query(DocumentVerification).filter_by(document_id=doc_guarantee.id).first()
+    dv_old = db_session.query(DocumentVerification).filter_by(document_id=doc_income_old.id).first()
+    assert dv_income.status == "completed"
+    assert dv_guarantee.status == "completed"
+    assert dv_old.status == "failed"
+    assert dv_old.verdict is None
+    assert "Fatal finalize DB outage" in dv_old.error_message
