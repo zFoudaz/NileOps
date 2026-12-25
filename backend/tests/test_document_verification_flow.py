@@ -259,6 +259,16 @@ def test_submit_starts_temporal_workflow_and_rolls_back_on_503(client, db_sessio
     ):
         conflict_resp = client.post(f"/api/requests/{req_conflict.id}/submit", headers=cust_headers)
     assert conflict_resp.status_code == 409
+    db_session.expire_all()
+    conflict_req = db_session.query(Request).filter(Request.id == req_conflict.id).first()
+    assert conflict_req.status == RequestStatus.PENDING_REVIEW
+    conflict_dvs = (
+        db_session.query(DocumentVerification)
+        .filter(DocumentVerification.request_id == req_conflict.id)
+        .all()
+    )
+    assert len(conflict_dvs) == 2
+    assert all(dv.status == "pending" for dv in conflict_dvs)
 
     # 3. Successful start -> 200, pending rows created, customer endpoints stay isolated
     req_ok = _seed_credit_card_ready_to_submit(db_session, user.id)
@@ -648,3 +658,64 @@ def test_individual_account_accepted_flow_suppresses_auto_approved_for_customer(
 
     # Customer still sees auto_decision=None
     assert client.get(f"/api/requests/{req.id}", headers=cust_headers).json()["auto_decision"] is None
+
+
+def test_submit_retry_when_prior_workflow_still_running_preserves_completed_rows_and_heals_status(
+    client,
+    db_session,
+):
+    token, _ = _register_customer(client, f"flow_retry_race_{uuid.uuid4().hex[:6]}@example.com")
+    cust_headers = {"Authorization": f"Bearer {token}"}
+    user = (
+        db_session.query(User)
+        .order_by(User.created_at.desc())
+        .filter(User.role == UserRole.CUSTOMER)
+        .first()
+    )
+    req = _seed_credit_card_ready_to_submit(db_session, user.id)
+    income_doc = next(d for d in req.documents if d.document_type == DocumentType.PROOF_OF_INCOME)
+    guarantee_doc = next(d for d in req.documents if d.document_type == DocumentType.GUARANTEE_PROOF)
+
+    db_session.add_all(
+        [
+            DocumentVerification(
+                document_id=income_doc.id,
+                request_id=req.id,
+                status="completed",
+                verdict="accepted",
+                summary_ar="تم القبول",
+            ),
+            DocumentVerification(
+                document_id=guarantee_doc.id,
+                request_id=req.id,
+                status="running",
+            ),
+        ]
+    )
+    db_session.commit()
+
+    with patch(
+        "app.api.routes.requests.get_verification_workflow_status",
+        return_value={"workflow_status": "running"},
+    ) as mock_get_status, patch(
+        "app.api.routes.requests.start_verification_workflow",
+        side_effect=AssertionError("start_verification_workflow must not be called"),
+    ) as mock_start:
+        resp = client.post(f"/api/requests/{req.id}/submit", headers=cust_headers)
+
+    assert resp.status_code == 409
+    mock_get_status.assert_called_once_with(req.id)
+    mock_start.assert_not_called()
+
+    db_session.expire_all()
+    healed_req = db_session.query(Request).filter(Request.id == req.id).first()
+    assert healed_req.status == RequestStatus.PENDING_REVIEW
+
+    dv_income = db_session.query(DocumentVerification).filter_by(document_id=income_doc.id).first()
+    dv_guarantee = (
+        db_session.query(DocumentVerification).filter_by(document_id=guarantee_doc.id).first()
+    )
+    assert dv_income.status == "completed"
+    assert dv_income.verdict == "accepted"
+    assert dv_income.summary_ar == "تم القبول"
+    assert dv_guarantee.status == "running"

@@ -1112,6 +1112,88 @@ def test_verification_workflow_fatal_error_runs_compensation(db_session, fake_s3
     assert "Fatal finalize DB outage" in dv_old.error_message
 
 
+def test_verification_workflow_cancellation_runs_compensation(db_session, fake_s3_storage):
+    import threading
+    from app.temporal.verification_workflows import DocumentVerificationWorkflow
+
+    req, doc_income, doc_guarantee = _seed_credit_card_request(db_session)
+    db_session.add_all(
+        [
+            DocumentVerification(
+                document_id=doc_income.id,
+                request_id=req.id,
+                status="pending",
+            ),
+            DocumentVerification(
+                document_id=doc_guarantee.id,
+                request_id=req.id,
+                status="pending",
+            ),
+        ]
+    )
+    db_session.commit()
+    _save_s3_image(fake_s3_storage, doc_income.file_path)
+    _save_s3_image(fake_s3_storage, doc_guarantee.file_path)
+
+    activity_started = threading.Event()
+    release_activity = threading.Event()
+
+    def blocking_llm_turn(file_path, mime_type, messages, bind_tools=True):
+        activity_started.set()
+        release_activity.wait(timeout=15)
+        return {"file_missing": False, "content": "{}", "tool_calls": []}
+
+    async def _run():
+        async with await WorkflowEnvironment.start_time_skipping() as env:
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                try:
+                    async with Worker(
+                        env.client,
+                        task_queue="test-verify-cancel",
+                        workflows=[DocumentVerificationWorkflow],
+                        activities=ALL_VERIFICATION_ACTIVITIES,
+                        activity_executor=executor,
+                    ):
+                        handle = await env.client.start_workflow(
+                            DocumentVerificationWorkflow.run,
+                            str(req.id),
+                            id=f"test-verify-cancel-{req.id}-{uuid.uuid4().hex[:6]}",
+                            task_queue="test-verify-cancel",
+                        )
+                        started = await asyncio.to_thread(activity_started.wait, 10)
+                        assert started, "First run_verifier_llm_turn did not start in time"
+
+                        await handle.cancel()
+                        with pytest.raises(WorkflowFailureError):
+                            await handle.result()
+                        progress = await handle.query(DocumentVerificationWorkflow.get_progress)
+                        return progress
+                finally:
+                    release_activity.set()
+
+    with patch("app.temporal.verification_activities.SessionLocal", TestingSessionLocal), \
+         patch("app.temporal.verification_activities.run_verifier_llm_turn", side_effect=blocking_llm_turn):
+        progress = asyncio.run(_run())
+
+    assert progress["stage"] == "failed"
+    assert progress["current_document_id"] is None
+    assert progress["current_document_type"] is None
+    assert progress["current_iteration"] == 0
+    assert progress["current_step"] is None
+
+    db_session.expire_all()
+    dv_income = db_session.query(DocumentVerification).filter_by(document_id=doc_income.id).first()
+    dv_guarantee = (
+        db_session.query(DocumentVerification).filter_by(document_id=doc_guarantee.id).first()
+    )
+    assert dv_income.status == "failed"
+    assert dv_income.verdict is None
+    assert "تم إلغاء سير العمل" in dv_income.error_message
+    assert dv_guarantee.status == "failed"
+    assert dv_guarantee.verdict is None
+    assert "تم إلغاء سير العمل" in dv_guarantee.error_message
+
+
 # ---------------------------------------------------------------------------
 # Config, Temporal Client & Dual-Queue Worker Tests
 # ---------------------------------------------------------------------------

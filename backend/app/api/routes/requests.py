@@ -28,7 +28,10 @@ from app.services.validation.business_rules import (
 )
 from app.services.validation.cross_validator import validate_request
 from app.services.verification.service import enqueue_request_verifications
-from app.temporal.client import start_verification_workflow
+from app.temporal.client import (
+    get_verification_workflow_status,
+    start_verification_workflow,
+)
 from app.utils.file_storage import delete_request_documents
 
 router = APIRouter()
@@ -325,6 +328,25 @@ def submit_request_for_review(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Cannot submit request in '{req.status}' status",
         )
+
+    has_active_or_done = (
+        db.query(DocumentVerification.id)
+        .filter(
+            DocumentVerification.request_id == req.id,
+            DocumentVerification.status.in_(("running", "completed")),
+        )
+        .first()
+        is not None
+    )
+    if has_active_or_done:
+        wf_status = get_verification_workflow_status(req.id)
+        if wf_status and wf_status.get("workflow_status") == "running":
+            req.status = RequestStatus.PENDING_REVIEW
+            db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail="Document verification workflow is already running for this request",
+            )
 
     previous_status = req.status
     previous_auto_decision = req.auto_decision

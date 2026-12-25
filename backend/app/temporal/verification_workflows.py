@@ -1,10 +1,11 @@
+import asyncio
 from datetime import timedelta
 import json
 from typing import Any, Optional
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
-from temporalio.exceptions import ActivityError
+from temporalio.exceptions import ActivityError, is_cancelled_exception
 
 with workflow.unsafe.imports_passed_through():
     from app.config import settings
@@ -353,6 +354,8 @@ class DocumentVerificationWorkflow:
                         state_dict,
                     )
                 except ActivityError as exc:
+                    if is_cancelled_exception(exc):
+                        raise
                     err_cause = _error_cause(exc)
                     workflow.logger.error(
                         "Verification tool '%s' failed for document %s (request %s): %s",
@@ -437,6 +440,8 @@ class DocumentVerificationWorkflow:
                     if doc_type == "proof_of_income":
                         income_extracted_fields = save_res.get("extracted_fields")
                 except ActivityError as exc:
+                    if is_cancelled_exception(exc):
+                        raise
                     err_cause = _error_cause(exc)
                     self._failed_documents[doc_id] = err_cause
                     workflow.logger.error(
@@ -473,13 +478,17 @@ class DocumentVerificationWorkflow:
                 "processed_documents": self._completed_documents,
                 "failed_documents": dict(self._failed_documents),
             }
-        except Exception as exc:
+        except (Exception, asyncio.CancelledError) as exc:
             self._stage = "failed"
             self._current_document_id = None
             self._current_document_type = None
             self._current_iteration = 0
             self._current_step = None
-            err_msg = _error_cause(exc)
+            err_msg = (
+                "تم إلغاء سير العمل"
+                if is_cancelled_exception(exc)
+                else _error_cause(exc)
+            )
             await workflow.execute_activity(
                 fail_pending_verifications,
                 args=[request_id, f"تعذر إكمال التحقق الذكي للمستندات: {err_msg}"],
